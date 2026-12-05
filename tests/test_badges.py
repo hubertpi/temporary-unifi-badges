@@ -192,11 +192,8 @@ class BadgeTests(IsolatedAsyncioTestCase):
         self.assertLessEqual(tx["prompt_delay_ms"], 1000)
         tx["started"] -= 0.1
         future = time()
-        self.client.accounts["contractor1"]["status"] = "ACTIVE"
         self.client.events = [
             Scan("stale", "employee", tx["started"]-1, True),
-            Scan("temporary", "contractor1", future, True),
-            Scan("denied", "employee", future, False),
             Scan("employee-scan", "other", future, True),
         ]
         await kiosk.run_task
@@ -217,6 +214,19 @@ class BadgeTests(IsolatedAsyncioTestCase):
         self.client.events = [Scan("visitor-scan", "visitor1", time(), True)]
         await kiosk.run_task
         self.assertEqual(right["state"], "success")
+
+    async def test_denied_employee_scan_and_temporary_badge_stop_authorization(self):
+        self.client.accounts["contractor1"]["status"] = "ACTIVE"
+        for scan in [Scan("blocked", "", time(), False),
+                     Scan("temporary", "contractor1", time(), True)]:
+            tx = self.kiosk.start("activate", "visitor", "visitor1", self.cutoff_day())
+            tx["started"] = scan.timestamp - 0.1
+            self.client.events = [scan]
+            await self.kiosk.run_task
+            self.assertEqual(tx["state"], "denied")
+            self.assertFalse(self.store.claim_scan(scan.id))
+            self.assertIsNone(self.store.lease("visitor1"))
+            self.assertEqual(self.client.accounts["visitor1"]["status"], "DEACTIVATED")
 
     async def test_inactive_and_expired_badges_do_not_verify(self):
         with self.assertRaises(ControllerError):

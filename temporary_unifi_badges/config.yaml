@@ -1,5 +1,5 @@
 name: Temporary UniFi Badges
-version: "1.0.11"
+version: "1.0.12"
 slug: temporary_unifi_badges
 description: Locally manage and verify reusable UniFi Access badges
 url: https://github.com/hubertpi/temporary-unifi-badges

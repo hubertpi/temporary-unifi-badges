@@ -119,6 +119,10 @@ class Kiosk:
             self.activation = tx
         self.state(tx, "success")
 
+    def deny(self, tx, message):
+        self.record(tx, "denied", message)
+        self.state(tx, "denied", message)
+
     async def run(self, tx):
         m = self.manager
         action = tx["action"]
@@ -147,8 +151,6 @@ class Kiosk:
                         break
                     if not tx["started"] < scan.timestamp <= min(time(), tx["started"] + WAIT_SECONDS):
                         continue
-                    if not verify and not scan.granted:
-                        continue
                     if not m.store.claim_scan(scan.id):
                         continue
                     if verify:
@@ -158,6 +160,9 @@ class Kiosk:
                         await m.verify(tx["kind"], tx["badge_id"])
                         self.record(tx, "verified")
                     else:
+                        if not scan.granted:
+                            self.deny(tx, "UniFi denied access at this reader.")
+                            return
                         try:
                             employee = await m.client.user(scan.user_id)
                         except ControllerError:
@@ -166,9 +171,11 @@ class Kiosk:
                             raise
                         if tx.get("test_bypass"):
                             break
-                        if (badge_name(employee) or employee.get("status") != "ACTIVE"
-                                or time() - tx["started"] >= WAIT_SECONDS):
+                        if time() - tx["started"] >= WAIT_SECONDS:
                             continue
+                        if badge_name(employee) or employee.get("status") != "ACTIVE":
+                            self.deny(tx, "This badge cannot authorize badge changes.")
+                            return
                         employee_name = " ".join(employee.get(key) or "" for key in ("first_name", "last_name")).strip()
                         self.state(tx, "processing")
                         if action == "reader_check":

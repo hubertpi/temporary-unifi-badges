@@ -1,3 +1,7 @@
+## 1.0.12
+
+- Show a dedicated authorization failure screen with Retry and Back when an employee scan is denied.
+
 ## 1.0.11
 
 - Show a checking state while unavailable badge statuses are being loaded.

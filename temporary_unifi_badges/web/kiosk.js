@@ -243,6 +243,7 @@ class BadgeKiosk {
     if (this.activeScan) return;
     const marker = {};
     this.activeScan = marker;
+    const retry = () => this.scan(action, kind, badge, lastDay, back, activationToken);
     const verifying = action === "verify";
     const main = this.screen(verifying ? badge.name : "Badge authorization", kind);
     const prompt = this.text(main, "p", "Preparing reader…");
@@ -299,6 +300,10 @@ class BadgeKiosk {
       }
       if (this.activeScan !== marker) return;
       this.activeScan = null;
+      if (tx.state === "denied") {
+        this.result(kind, "Authorization failed", tx.message, [["Retry", retry], ["Back", back]], true);
+        return;
+      }
       if (tx.state !== "success") throw new Error(tx.message);
       const labels = {activate:"Badge Activated", extend:"Expiration Updated",
         deactivate:"Badge Deactivated", verify:"Badge Verified",
@@ -317,7 +322,6 @@ class BadgeKiosk {
     } catch (error) {
       if (this.activeScan && this.activeScan !== marker) return;
       this.activeScan = null;
-      const retry = () => this.scan(action, kind, badge, lastDay, back, activationToken);
       const detail = error instanceof TypeError || error.name === "AbortError"
         ? "Connection lost. Check badge status." : error.message;
       this.result(kind, action === "reader_check" ? "Reader test" : badge.name,
