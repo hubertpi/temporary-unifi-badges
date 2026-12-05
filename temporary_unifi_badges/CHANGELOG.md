@@ -1,3 +1,7 @@
+## 1.0.6
+
+- Refresh the open badge list from the add-on cache so it recovers automatically after UniFi reconnects.
+
 ## 1.0.5
 
 - Add a configurable activation bypass for the selected pilot badge in authenticated Home Assistant Ingress.

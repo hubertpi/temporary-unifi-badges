@@ -121,26 +121,39 @@ class BadgeKiosk {
     buttons.className = "badge-grid";
     const footer = this.text(main, "footer", "");
     this.button(footer, "Back", () => this.home());
-    try {
-      const {badges, today} = await this.api("badges/" + kind);
+    let displayed;
+    const refresh = async () => {
       if (!main.isConnected) return;
-      status.textContent = badges.length ? "" : "No badges available yet.";
-      if (!badges.length) this.button(footer, "Refresh", () => this.badges(label, kind));
-      for (const badge of badges) {
-        const [text, style] = badge.duplicate ? ["Duplicate", "pending"] : badge.pending
-          ? ["Pending deactivation", "pending"] : badge.status === "ACTIVE"
-          ? ["Active", "active"] : badge.status === "DEACTIVATED" ? ["Inactive", "inactive"]
-          : ["Unknown", "unknown"];
-        const button = this.button(buttons, badge.name.split(/\s+/).pop(),
-          () => this.calendar(label, kind, badge, today));
-        button.className = style;
-        this.text(button, "small", text);
+      try {
+        const {badges, today} = await this.api("badges/" + kind);
+        if (!main.isConnected) return;
+        const unknown = badges.some(badge => !badge.pending && !badge.duplicate &&
+          !["ACTIVE", "DEACTIVATED"].includes(badge.status));
+        status.textContent = !badges.length ? "Waiting for the badge directory…" :
+          unknown ? "Refreshing badge status…" : "";
+        const snapshot = JSON.stringify([today, badges]);
+        if (displayed !== snapshot) {
+          displayed = snapshot;
+          buttons.replaceChildren();
+          for (const badge of badges) {
+            const [text, style] = badge.duplicate ? ["Duplicate", "pending"] : badge.pending
+              ? ["Pending deactivation", "pending"] : badge.status === "ACTIVE"
+              ? ["Active", "active"] : badge.status === "DEACTIVATED" ? ["Inactive", "inactive"]
+              : ["Unknown", "unknown"];
+            const button = this.button(buttons, badge.name.split(/\s+/).pop(),
+              () => this.calendar(label, kind, badge, today));
+            button.className = style;
+            this.text(button, "small", text);
+          }
+        }
+      } catch (error) {
+        if (!main.isConnected) return;
+        if (error.status === 401) return this.pair();
+        status.textContent = "Could not refresh badge statuses. Retrying…";
       }
-    } catch (error) {
-      if (error.status === 401) return this.pair();
-      status.textContent = "Could not load badges.";
-      this.button(footer, "Retry", () => this.badges(label, kind));
-    }
+      setTimeout(refresh, 8000);
+    };
+    await refresh();
   }
 
   calendar(label, kind, badge, today) {
