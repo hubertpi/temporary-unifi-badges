@@ -1,0 +1,358 @@
+"""Local HTTPS kiosk and background badge management."""
+
+import asyncio
+from contextlib import suppress
+import hashlib
+import hmac
+import ipaddress
+import json
+import logging
+from pathlib import Path
+import re
+import secrets
+import signal
+import sqlite3
+import ssl
+from time import time
+from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
+
+import aiohttp
+from aiohttp import web
+
+from badges import ControllerError, Manager, Store, badge_name, cutoff
+from migration import import_leases, write_leases
+from unifi import UniFi
+
+LOG = logging.getLogger(__name__)
+ASSETS = Path(__file__).with_name("web")
+ACTIONS = {"activate", "extend", "deactivate", "verify"}
+KINDS = {"visitor", "contractor"}
+ID = re.compile(r"[-A-Za-z0-9_]{1,128}")
+WAIT_SECONDS = 25
+
+
+class Kiosk:
+    def __init__(self, manager, settings):
+        self.manager = manager
+        self.settings = settings
+        self.current = None
+        self.run_task = None
+        self.activation = None
+
+    def record(self, transaction, result, error=None):
+        m = self.manager
+        with m.store.db:
+            lease = m.store.lease(transaction["badge_id"])
+            m.store.record(transaction["action"], transaction["badge_id"], transaction["name"],
+                           (None, None), lease["deadline"] if lease else None, None, result, error)
+
+    def start(self, action, kind, user_id, last_day, activation_token=None):
+        m = self.manager
+        if not self.settings["manage_badges"] or not self.settings["verified_reader"]:
+            raise ControllerError("Reader setup is incomplete.")
+        if self.run_task and not self.run_task.done():
+            raise ControllerError("Finish the current scan first.")
+        badge = next((row for row in m.list_badges(kind) if row["id"] == user_id), None)
+        if not badge or badge["duplicate"] or badge["pending"]:
+            raise ControllerError("This badge is unavailable.")
+        if action == "verify":
+            activation = self.activation
+            if (not activation or activation["token"] != activation_token
+                    or activation["badge_id"] != user_id or activation["kind"] != kind
+                    or time() - activation["finished"] > 300):
+                raise ControllerError("Open Test from a recent activation.")
+        else:
+            self.activation = None
+        if action in {"activate", "extend"}:
+            try:
+                if cutoff(last_day, m.zone) <= time():
+                    raise ValueError
+            except (ValueError, TypeError, OverflowError):
+                raise ControllerError("Choose today or a future date.") from None
+        transaction = {
+            "token": secrets.token_urlsafe(24), "action": action, "kind": kind,
+            "badge_id": user_id, "name": badge["name"], "last_day": last_day,
+            "state": "waiting", "started": time(), "changed": asyncio.Event(),
+        }
+        self.current = transaction
+        self.run_task = asyncio.create_task(self.run(transaction))
+        return transaction
+
+    @staticmethod
+    def state(transaction, state, message=None):
+        transaction.update(state=state, message=message)
+        transaction["changed"].set()
+        transaction["changed"] = asyncio.Event()
+
+    async def run(self, tx):
+        m = self.manager
+        action = tx["action"]
+        verify = action == "verify"
+        message = "No scan received. Try again."
+        try:
+            while time() - tx["started"] < WAIT_SECONDS:
+                try:
+                    scans = await m.client.scans(
+                        tx["started"], self.settings["reader_id"], self.settings["door_id"])
+                    message = "No scan received. Try again."
+                except (ControllerError, KeyError, TypeError):
+                    message = "Reader events unavailable. Try again."
+                    scans = ()
+                for scan in scans:
+                    if time() - tx["started"] >= WAIT_SECONDS:
+                        break
+                    if not tx["started"] < scan.timestamp <= min(time(), tx["started"] + WAIT_SECONDS):
+                        continue
+                    if not verify and (not scan.granted or scan.user_id not in self.settings["employee_ids"]):
+                        continue
+                    if not m.store.claim_scan(scan.id):
+                        continue
+                    if verify:
+                        if not scan.granted or scan.user_id != tx["badge_id"]:
+                            raise ControllerError("Badge could not be verified.")
+                        self.state(tx, "processing")
+                        await m.verify(tx["kind"], tx["badge_id"])
+                        self.record(tx, "verified")
+                    else:
+                        employee = await m.client.user(scan.user_id)
+                        if (badge_name(employee) or employee.get("status") != "ACTIVE"
+                                or time() - tx["started"] >= WAIT_SECONDS):
+                            continue
+                        employee_name = " ".join(employee.get(key) or "" for key in ("first_name", "last_name")).strip()
+                        self.state(tx, "processing")
+                        tx["name"] = await m.modify(action, tx["kind"], tx["badge_id"],
+                                                    tx["last_day"], (scan.user_id, employee_name))
+                    if action == "activate":
+                        tx["finished"] = time()
+                        self.activation = tx
+                    self.state(tx, "success")
+                    return
+                await asyncio.sleep(1)
+            self.record(tx, "timeout", message)
+            self.state(tx, "failed", message)
+        except asyncio.CancelledError:
+            if tx["state"] == "waiting":
+                self.record(tx, "cancelled")
+                self.state(tx, "failed", "Scan cancelled.")
+            raise
+        except ControllerError as err:
+            if verify or tx["state"] == "waiting":
+                self.record(tx, "failed", str(err))
+            self.state(tx, "failed", str(err))
+        except (sqlite3.Error, TypeError, KeyError, ValueError):
+            LOG.exception("Kiosk operation failed")
+            self.state(tx, "failed", "Operation could not be confirmed.")
+
+
+def public_transaction(tx):
+    return {key: tx.get(key) for key in ("token", "state", "message", "name")}
+
+
+def kiosk_app(kiosk):
+    settings = kiosk.settings
+    m = kiosk.manager
+    device = ipaddress.ip_address(settings["tablet_ip"])
+    pin = settings["kiosk_pin"]
+    cookie = hmac.new(pin.encode(), b"temporary-unifi-badges kiosk", hashlib.sha256).hexdigest()
+    pairing_failure_until = 0.0
+
+    @web.middleware
+    async def protect(request, handler):
+        if request.remote != str(device):
+            return web.Response(status=403)
+        if request.method == "POST" and (request.headers.get("Origin") != f"https://{request.host}"
+                                        or request.content_type != "application/json"):
+            return web.Response(status=403)
+        if request.path.startswith("/api/") and request.path != "/api/pair":
+            if not hmac.compare_digest(request.cookies.get("kiosk", "").encode(), cookie.encode()):
+                return web.json_response({"message": "Pair this tablet with the kiosk."}, status=401)
+        try:
+            response = await handler(request)
+        except ControllerError as err:
+            response = web.json_response({"message": str(err)}, status=409)
+        except (ValueError, TypeError, KeyError):
+            response = web.json_response({"message": "Invalid kiosk request."}, status=400)
+        response.headers.update({
+            "Cache-Control": "no-store",
+            "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+            "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff",
+        })
+        return response
+
+    routes = web.RouteTableDef()
+
+    @routes.get("/")
+    async def index(_request):
+        return web.FileResponse(ASSETS / "index.html")
+
+    @routes.get("/assets/{name}")
+    async def asset(request):
+        name = request.match_info["name"]
+        if name not in {"kiosk.js", "kiosk.css", "airframe-blueprint.png", "technetics-logo-original.png"}:
+            raise web.HTTPNotFound()
+        return web.FileResponse(ASSETS / name)
+
+    @routes.post("/api/pair")
+    async def pair(request):
+        nonlocal pairing_failure_until
+        if time() < pairing_failure_until:
+            return web.json_response({"message": "Wait a moment and try again."}, status=429)
+        supplied = (await request.json())["pin"]
+        if not isinstance(supplied, str) or not hmac.compare_digest(supplied.encode(), pin.encode()):
+            pairing_failure_until = time() + 3
+            return web.json_response({"message": "Pairing code did not match."}, status=401)
+        response = web.json_response({})
+        response.set_cookie("kiosk", cookie, secure=True, httponly=True, samesite="Strict",
+                            max_age=365 * 86400)
+        return response
+
+    @routes.get("/api/settings")
+    async def options(_request):
+        return web.json_response({"inactivity": settings["inactivity_seconds"]})
+
+    @routes.get("/api/badges/{kind}")
+    async def directory(request):
+        kind = request.match_info["kind"]
+        if kind not in KINDS:
+            raise ValueError
+        return web.json_response({"badges": m.list_badges(kind), "today": m.today})
+
+    @routes.post("/api/transaction")
+    async def start(request):
+        data = await request.json()
+        action, kind, user_id = (data[key] for key in ("action", "kind", "id"))
+        if action not in ACTIONS or kind not in KINDS or not ID.fullmatch(user_id):
+            raise ValueError
+        tx = kiosk.start(action, kind, user_id, data.get("last_day"), data.get("activation_token"))
+        return web.json_response(public_transaction(tx))
+
+    def lookup(request):
+        tx = kiosk.current
+        if not tx or tx["token"] != request.match_info["token"]:
+            raise ControllerError("Scan session ended. Start again.")
+        return tx
+
+    @routes.get("/api/transaction/{token}")
+    async def status(request):
+        tx = lookup(request)
+        if request.query.get("state") == tx["state"] and tx["state"] in {"waiting", "processing"}:
+            with suppress(TimeoutError):
+                await asyncio.wait_for(tx["changed"].wait(), 15)
+        return web.json_response(public_transaction(tx))
+
+    @routes.post("/api/transaction/{token}/cancel")
+    async def cancel(request):
+        tx = lookup(request)
+        if tx["state"] == "waiting":
+            kiosk.run_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await kiosk.run_task
+            kiosk.state(tx, "failed", "Scan cancelled.")
+        return web.json_response(public_transaction(tx))
+
+    app = web.Application(middlewares=[protect], client_max_size=4096)
+    app.add_routes(routes)
+    return app
+
+
+def configuration():
+    settings = json.loads(Path("/data/options.json").read_text())
+    url = urlsplit(settings["controller_url"])
+    if (url.scheme != "https" or not url.hostname or url.username or url.password
+            or url.path not in {"", "/"} or url.query or url.fragment):
+        raise ValueError("Configure a local HTTPS UniFi Access origin.")
+    if not settings["api_token"]:
+        raise ValueError("Set a UniFi Access API token.")
+    if settings["verified_reader"] and (
+        not ID.fullmatch(settings["reader_id"]) or not ID.fullmatch(settings["door_id"])
+        or settings["reader_id"] == settings["door_id"] or not settings["employee_ids"]
+        or not all(ID.fullmatch(employee) for employee in settings["employee_ids"])
+    ):
+        LOG.error("Reader authorization is paused. Configure distinct device and door IDs and an employee allowlist.")
+        settings["verified_reader"] = False
+    return settings
+
+
+async def background(manager, manage):
+    async def refresh():
+        while True:
+            try:
+                await manager.refresh()
+            except (ControllerError, TimeoutError, KeyError, TypeError, ValueError, sqlite3.Error) as err:
+                manager.refresh_failed = True
+                manager.last_refresh_failure = time()
+                LOG.warning("Badge directory refresh failed (%s). Retaining cache.", type(err).__name__)
+            await asyncio.sleep(min(manager.refresh_seconds, 10) if manager.refresh_failed
+                                else manager.refresh_seconds)
+
+    async def expire():
+        while True:
+            try:
+                await manager.expire()
+            except sqlite3.Error:
+                LOG.exception("Lease storage error during expiration")
+            await asyncio.sleep(15)
+
+    async with asyncio.TaskGroup() as group:
+        if manage:
+            group.create_task(expire())
+        group.create_task(refresh())
+
+
+async def main():
+    settings = configuration()
+    store = Store("/data/badges.sqlite3")
+    legacy = Path("/config/legacy-leases.json")
+    if settings["manage_badges"] and legacy.is_file():
+        LOG.info("Imported %s legacy leases", import_leases(store, legacy.read_bytes()))
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=8)) as session:
+        manager = Manager(UniFi(session, settings), store, ZoneInfo(settings["timezone"]),
+                          settings["refresh_seconds"])
+        kiosk = Kiosk(manager, settings)
+        runner = None
+        if settings["serve_kiosk"]:
+            try:
+                if len(settings["kiosk_pin"]) < 24:
+                    raise ValueError("Set a random tablet pairing code of at least 24 characters.")
+                ipaddress.IPv4Address(settings["tablet_ip"])
+                ssl_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                ssl_context.minimum_version = ssl.TLSVersion.TLSv1_2
+                ssl_context.load_cert_chain(
+                    Path("/ssl") / Path(settings["tls_certificate"]).name,
+                    Path("/ssl") / Path(settings["tls_key"]).name,
+                )
+                runner = web.AppRunner(kiosk_app(kiosk), access_log=None)
+                await runner.setup()
+                await web.TCPSite(runner, "0.0.0.0", 8443, ssl_context=ssl_context).start()
+            except (OSError, ValueError, RuntimeError):
+                LOG.exception("HTTPS kiosk unavailable. Badge background tasks will continue.")
+                if runner:
+                    await runner.cleanup()
+                    runner = None
+        try:
+            await background(manager, settings["manage_badges"])
+        finally:
+            if kiosk.run_task and not kiosk.run_task.done():
+                kiosk.run_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await kiosk.run_task
+            if runner:
+                await runner.cleanup()
+            try:
+                if settings["manage_badges"]:
+                    write_leases(store, Path("/config/leases-for-rollback.json"))
+            finally:
+                store.db.close()
+
+
+async def serve():
+    task = asyncio.current_task()
+    asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, task.cancel)
+    with suppress(asyncio.CancelledError):
+        await main()
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO)
+    asyncio.run(serve())

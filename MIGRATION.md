@@ -1,0 +1,22 @@
+# Migration and rollback
+
+## Before cutover
+
+1. Back up Home Assistant and separately copy the custom integration, its dashboard and frontend references, theme images and `/config/.storage/temporary_unifi_badges` into a private backup directory. Preserve the working integration configuration and the original timeout timezone. The old store records UTC timestamps, which the importer preserves exactly.
+2. In the existing install, Badge Issuance is a custom panel. The Home dashboard and Lovelace resources also reference it. Keep those links and files available until the add-on and tablet are validated.
+3. Install and run the add-on with **Manage badges** off. Check that it can synchronize the directory and display numbered badges from cache. Confirm that it starts again with a warm cache and that dashboard access to the old integration still works. Use a separate test controller for simulated expiry or server interruption.
+4. With the intended reader and spare credentials, confirm that the installed Access version publishes the selected reader device ID, its door ID, NFC method, ACCESS or BLOCKED result, user ID for authorized results, and a nonempty unique event ID. Compare a scan on another reader and a different or denied spare card. Confirm clocks on UniFi Access and the HA host are synchronized. Door hubs can apply status changes after a delay, so retry verification after synchronization as needed.
+
+## Transfer authority
+
+1. Pause issuance and disable only the **Temporary UniFi Badges** integration in Home Assistant. If configured through YAML, remove its setup block and restart HA Core. Confirm the old custom badge manager is stopped before allowing the add-on to write. Leave the standard UniFi Access integration and badge printing add-on in service.
+2. Copy the final `/config/.storage/temporary_unifi_badges` to the new add-on's per-app configuration folder as `legacy-leases.json`. This folder appears under `/addon_configs/<repository-slug>_temporary_unifi_badges/` in HA file shares that expose add-on configuration. Use `python migration.py check <file>` to validate and count records. If an installation never created a store, there are no lease records to transfer.
+3. Enable **Manage badges** and launch the add-on. It transactionally imports the final snapshot, preserves pending operations and immediately begins expiry recovery. Confirm the import count and resulting leases. Keep the original export for rollback. Once the import is confirmed, move `legacy-leases.json` back to private storage so future restores use a deliberate snapshot.
+4. With the reader confirmed, enable **Verified reader** and **Serve kiosk**. Issue and test a spare badge at the tablet, refresh its expiration, deactivate it and confirm that denied or incorrect scans fail. Verify the test after an add-on restart, through a temporary network interruption and through a HA Core restart during a scheduled expiration. Verify tablet boot, landscape layout, receipt of each button press once and recovery to Home.
+5. When the live spare-badge tests pass and existing active badges and expiry schedules match, remove the retired custom integration configuration and its dashboard references and move its files into the rollback backup. Leave the old storage snapshot archived.
+
+## Roll back
+
+1. Pause kiosk use and stop the add-on. A graceful stop saves the current legacy-compatible leases to `leases-for-rollback.json` in the add-on configuration directory. Check that its modification time is after the last transaction and matches the shutdown. If shutdown was interrupted or the export is unavailable, recover `/data/badges.sqlite3` from the add-on backup or stopped container and run `python migration.py export <new-output-file> --db <recovered-db>` with the matching add-on code. Exporting from the current database preserves incomplete activation and revocation state.
+2. While the legacy integration is disabled and Core is stopped, restore its code and configuration and atomically replace `/config/.storage/temporary_unifi_badges` with the fresh export. Preserve the original and replacement snapshots. Resume Core and verify the legacy manager's lease status and retries before resuming issuance.
+3. If neither a current lease export nor the database can be recovered, pause issuance and reconcile every active temporary badge in UniFi with the owner. Take explicit action on any badge whose due date cannot be established.

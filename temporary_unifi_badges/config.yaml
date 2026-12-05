@@ -1,0 +1,53 @@
+name: Temporary UniFi Badges
+version: "1.0.0"
+slug: temporary_unifi_badges
+description: Locally manage and verify reusable UniFi Access badges
+url: https://github.com/hubertpi/temporary-unifi-badges
+arch:
+  - amd64
+  - aarch64
+startup: services
+boot: manual
+init: false
+ports:
+  8443/tcp: 8443
+ports_description:
+  8443/tcp: Direct HTTPS kiosk
+map:
+  - ssl:ro
+  - addon_config:rw
+options:
+  controller_url: "https://unifi.example.local:12445"
+  api_token: ""
+  verify_ssl: true
+  reader_id: ""
+  door_id: ""
+  employee_ids: []
+  timezone: America/Chicago
+  kiosk_pin: ""
+  tablet_ip: ""
+  tls_certificate: fullchain.pem
+  tls_key: privkey.pem
+  inactivity_seconds: 120
+  refresh_seconds: 60
+  serve_kiosk: false
+  manage_badges: false
+  verified_reader: false
+schema:
+  controller_url: url
+  api_token: password
+  verify_ssl: bool
+  reader_id: str
+  door_id: str
+  employee_ids:
+    - str
+  timezone: str
+  kiosk_pin: password
+  tablet_ip: str
+  tls_certificate: str
+  tls_key: str
+  inactivity_seconds: int(30,1800)
+  refresh_seconds: int(15,600)
+  serve_kiosk: bool
+  manage_badges: bool
+  verified_reader: bool

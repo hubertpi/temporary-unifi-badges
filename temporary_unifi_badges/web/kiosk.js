@@ -1,0 +1,284 @@
+class BadgeKiosk {
+  constructor(root) {
+    this.root = root;
+    this.inactivity = 120;
+    this.activeScan = null;
+    for (const event of ["pointerdown", "keydown"]) {
+      window.addEventListener(event, () => this.idle(), {passive:true});
+    }
+    window.addEventListener("online", () => { if (!this.activeScan) this.boot(); });
+  }
+
+  async api(path, body, timeout = 20000) {
+    const abort = new AbortController();
+    const timer = setTimeout(() => abort.abort(), timeout);
+    try {
+      const response = await fetch("/api/" + path, {
+        method: body ? "POST" : "GET",
+        headers: body ? {"Content-Type":"application/json"} : undefined,
+        body: body ? JSON.stringify(body) : undefined,
+        signal: abort.signal,
+      });
+      const data = await response.json();
+      if (!response.ok) throw Object.assign(new Error(data.message), {status:response.status});
+      return data;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  idle() {
+    clearTimeout(this.idleTimer);
+    this.idleTimer = setTimeout(() => { if (!this.activeScan) this.home(); }, this.inactivity * 1000);
+  }
+
+  async boot() {
+    try {
+      const {inactivity} = await this.api("settings");
+      this.inactivity = inactivity;
+      this.home();
+    } catch (error) {
+      if (error.status === 401) {
+        this.pair();
+      } else {
+        const main = this.screen("Kiosk unavailable");
+        this.button(main, "Retry", () => this.boot());
+        setTimeout(() => { if (main.isConnected) this.boot(); }, 5000);
+      }
+    }
+  }
+
+  pair() {
+    const main = this.screen("Pair this tablet");
+    const label = this.text(main, "label", "Pairing code");
+    const input = document.createElement("input");
+    input.type = "password";
+    input.autocomplete = "off";
+    label.append(input);
+    const status = this.text(main, "p", "");
+    status.setAttribute("role", "status");
+    const submit = this.button(main, "Pair", async () => {
+      submit.disabled = true;
+      try {
+        await this.api("pair", {pin:input.value});
+        input.value = "";
+        this.boot();
+      } catch (error) {
+        status.textContent = error.status ? error.message : "Connection lost. Try again.";
+        submit.disabled = false;
+      }
+    });
+  }
+
+  screen(title) {
+    const main = document.createElement("main");
+    const logo = document.createElement("img");
+    logo.className = "brand";
+    logo.alt = "Technetics Group";
+    logo.src = "/assets/technetics-logo-original.png";
+    this.root.replaceChildren(main, logo);
+    if (title) this.text(main, "h1", title);
+    return main;
+  }
+
+  text(parent, tag, value) {
+    const node = document.createElement(tag);
+    node.textContent = value;
+    parent.append(node);
+    return node;
+  }
+
+  button(parent, text, action) {
+    const node = this.text(parent, "button", text);
+    node.type = "button";
+    node.onclick = action;
+    return node;
+  }
+
+
+  home() {
+    this.idle();
+    const main = this.screen();
+    main.className = "home-screen";
+    const buttons = this.text(main, "div", "");
+    buttons.className = "grid home";
+    for (const [label, kind] of [["Visitor", "visitor"], ["Contractor", "contractor"]]) {
+      const button = this.button(buttons, label, () => this.badges(label, kind));
+      button.className = kind;
+      const icon = document.createElement("span");
+      icon.className = "badge-icon";
+      icon.setAttribute("aria-hidden", "true");
+      button.prepend(icon);
+    }
+  }
+
+  async badges(label, kind) {
+    const main = this.screen("Choose a " + label.toLowerCase() + " badge");
+    const status = this.text(main, "p", "Loading badges…");
+    status.setAttribute("role", "status");
+    const buttons = this.text(main, "div", "");
+    buttons.className = "badge-grid";
+    const footer = this.text(main, "footer", "");
+    this.button(footer, "Back", () => this.home());
+    try {
+      const {badges, today} = await this.api("badges/" + kind);
+      if (!main.isConnected) return;
+      status.textContent = badges.length ? "" : "No badges available yet.";
+      if (!badges.length) this.button(footer, "Refresh", () => this.badges(label, kind));
+      for (const badge of badges) {
+        const [text, style] = badge.duplicate ? ["Duplicate", "pending"] : badge.pending
+          ? ["Pending deactivation", "pending"] : badge.status === "ACTIVE"
+          ? ["Active", "active"] : badge.status === "DEACTIVATED" ? ["Inactive", "inactive"]
+          : ["Unknown", "unknown"];
+        const button = this.button(buttons, badge.name.split(/\s+/).pop(),
+          () => this.calendar(label, kind, badge, today));
+        button.className = style;
+        this.text(button, "small", text);
+      }
+    } catch (error) {
+      if (error.status === 401) return this.pair();
+      status.textContent = "Could not load badges.";
+      this.button(footer, "Retry", () => this.badges(label, kind));
+    }
+  }
+
+  calendar(label, kind, badge, today) {
+    const main = this.screen(badge.name);
+    const active = badge.status === "ACTIVE";
+    const back = () => this.badges(label, kind);
+    if (badge.pending || badge.duplicate || !["ACTIVE", "DEACTIVATED"].includes(badge.status)) {
+      this.text(main, "p", badge.pending ? "Deactivation pending." :
+        badge.duplicate ? "Duplicate badge number." : "Badge status unavailable.");
+      this.button(main, "Back", back);
+      return;
+    }
+    if (active) this.text(main, "p", badge.last_day
+      ? "Active through " + badge.last_day + "." : "Active · No expiration set.");
+    const month = this.text(main, "div", "");
+    month.className = "month";
+    const prev = this.button(month, "‹", () => move(-1));
+    prev.setAttribute("aria-label", "Previous month");
+    const heading = this.text(month, "strong", "");
+    const next = this.button(month, "›", () => move(1));
+    next.setAttribute("aria-label", "Next month");
+    const grid = this.text(main, "div", "");
+    grid.className = "days";
+    const field = this.text(main, "label", "Last valid day");
+    const input = document.createElement("input");
+    input.type = "date";
+    input.min = today;
+    input.value = badge.last_day && badge.last_day >= today ? badge.last_day : today;
+    input.required = true;
+    field.append(input);
+    const actions = this.text(main, "footer", "");
+    this.button(actions, "Back", back);
+    const returnToCalendar = () => this.calendar(label, kind, badge, today);
+    this.button(actions, active ? "Update expiration" : "Activate", () => {
+      if (input.reportValidity()) this.scan(active ? "extend" : "activate", kind, badge, input.value, returnToCalendar);
+    });
+    if (active) this.button(actions, "Deactivate now",
+      () => this.scan("deactivate", kind, badge, null, returnToCalendar));
+
+    let shown = new Date(input.value.slice(0, 7) + "-01T12:00:00");
+    function move(offset) {
+      shown.setMonth(shown.getMonth() + offset);
+      draw();
+    }
+    const draw = () => {
+      heading.textContent = shown.toLocaleDateString(undefined, {month:"long", year:"numeric"});
+      prev.disabled = shown.getFullYear() * 12 + shown.getMonth() <=
+        Number(today.slice(0,4)) * 12 + Number(today.slice(5,7)) - 1;
+      grid.replaceChildren();
+      for (const name of ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"]) this.text(grid, "span", name);
+      for (let i = 0; i < shown.getDay(); i++) this.text(grid, "span", "");
+      const year = shown.getFullYear(), monthNumber = shown.getMonth() + 1;
+      const days = new Date(year, monthNumber, 0).getDate();
+      for (let day = 1; day <= days; day++) {
+        const iso = [year, String(monthNumber).padStart(2,"0"), String(day).padStart(2,"0")].join("-");
+        const button = this.button(grid, String(day), () => { input.value = iso; draw(); });
+        button.disabled = iso < today;
+        button.setAttribute("aria-pressed", String(iso === input.value));
+        button.setAttribute("aria-label", iso);
+      }
+    };
+    input.onchange = () => {
+      if (input.validity.valid) shown = new Date(input.value.slice(0, 7) + "-01T12:00:00");
+      draw();
+    };
+    draw();
+  }
+
+  async scan(action, kind, badge, lastDay, back, activationToken) {
+    if (this.activeScan) return;
+    const marker = {};
+    this.activeScan = marker;
+    const verifying = action === "verify";
+    const main = this.screen(verifying ? badge.name : "Badge authorization");
+    const prompt = this.text(main, "p", "Preparing reader…");
+    prompt.setAttribute("role", "status");
+    try {
+      let tx = await this.api("transaction", {action, kind, id:badge.id, last_day:lastDay, activation_token:activationToken});
+      const path = "transaction/" + tx.token;
+      if (!verifying) main.querySelector("h1").textContent = "Scan Your Employee Badge";
+      prompt.textContent = verifying ? "Scan Badge to Test" : badge.name;
+      const cancel = this.button(main, "Cancel", async () => {
+        cancel.disabled = true;
+        try {
+          const cancelled = await this.api(path + "/cancel", {});
+          if (this.activeScan === marker && cancelled.state === "failed") {
+            this.activeScan = null;
+            back();
+          }
+        } catch {
+          cancel.disabled = false;
+        }
+      });
+      while (this.activeScan === marker && ["waiting","processing"].includes(tx.state)) {
+        if (tx.state === "processing") {
+          prompt.textContent = "Checking UniFi…";
+          cancel.disabled = true;
+        }
+        tx = await this.api(path + "?state=" + tx.state);
+      }
+      if (this.activeScan !== marker) return;
+      this.activeScan = null;
+      if (tx.state !== "success") throw new Error(tx.message);
+      const labels = {activate:"Badge Activated", extend:"Expiration Updated",
+        deactivate:"Badge Deactivated", verify:"Badge Verified"};
+      this.result(tx.name, labels[action], action === "activate"
+        ? [["Test", () => this.scan("verify", kind, badge, null, activated, tx.token)],
+           ["Done", () => this.home()]]
+        : [["Done", () => this.home()]]);
+      const kiosk = this;
+      function activated() {
+        kiosk.result(tx.name, labels.activate, [
+          ["Test", () => kiosk.scan("verify", kind, badge, null, activated, tx.token)],
+          ["Done", () => kiosk.home()],
+        ]);
+      }
+    } catch (error) {
+      if (this.activeScan && this.activeScan !== marker) return;
+      this.activeScan = null;
+      const retry = () => this.scan(action, kind, badge, lastDay, back, activationToken);
+      const detail = error instanceof TypeError || error.name === "AbortError"
+        ? "Connection lost. Check badge status." : error.message;
+      this.result(badge.name, detail || "Could not confirm.", verifying
+        ? [["Retry", retry], ["Back", back]] : [["Back", back], ["Done", () => this.home()]], true);
+    }
+  }
+
+  result(name, label, buttons, failed = false) {
+    const main = this.screen();
+    main.className = "result";
+    const mark = this.text(main, "p", failed ? "×" : "✓");
+    mark.className = failed ? "mark failed" : "mark";
+    mark.setAttribute("aria-hidden", "true");
+    this.text(main, "h1", name);
+    this.text(main, "p", label).setAttribute("role", "status");
+    const actions = this.text(main, "footer", "");
+    for (const [text, action] of buttons) this.button(actions, text, action);
+    this.idle();
+  }
+}
+
+new BadgeKiosk(document.querySelector("#kiosk")).boot();

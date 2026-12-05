@@ -1,0 +1,58 @@
+html, body { margin:0; background:#061736; font: 17px system-ui, sans-serif; }
+* { box-sizing:border-box; }
+
+      #kiosk { position:relative; display:grid; min-height:100dvh; box-sizing:border-box; place-items:center;
+        padding:clamp(64px, 11vh, 110px) 0 24px;
+        background:#061736 url("airframe-blueprint.png") center / cover no-repeat;
+        color:#fff; font:inherit; }
+      #kiosk(:has(.home-screen)) { padding-bottom:clamp(64px, 11vh, 110px); }
+      .brand { position:absolute; top:clamp(16px,4vh,40px); right:3.5%;
+        width:clamp(110px,14.5%,240px); height:auto; pointer-events:none; }
+      main { width:min(90%, 40rem); box-sizing:border-box; margin:0 auto; }
+      main:not(.home-screen) { padding:clamp(14px,3vw,28px); border-radius:20px;
+        background:rgba(5,20,49,.93); border:1px solid #294576; }
+      .home-screen { width:min(89%, 96rem); }
+      h1 { font-size:clamp(1.4rem,3vw,2rem); }
+      button,input { font:inherit; color:inherit; background:#122c57;
+        border:1px solid #45649a; border-radius:12px; min-height:48px; }
+      button { cursor:pointer; padding:.5rem; }
+      .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(100px,1fr)); gap:12px; }
+      .badge-grid { display:flex; flex-wrap:wrap; justify-content:center; gap:12px; }
+      .badge-grid button { flex:0 0 100px; box-sizing:border-box; }
+      .home { grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:clamp(12px,3vw,42px); }
+      .home button { display:grid; place-content:center; justify-items:center; gap:.28em;
+        min-height:clamp(110px,36vh,370px); border:0; border-radius:clamp(16px,2.8vw,44px);
+        font-size:clamp(1rem,5vw,5rem); font-weight:700; letter-spacing:-.025em; }
+      .home .badge-icon { width:1.4em; height:1.15em; border:.07em solid currentColor; border-radius:.16em; display:grid; place-items:center; }
+      .visitor { background:#084bf5; color:#fff; }
+      .contractor { background:#ffc435; color:#081735; }
+      button:focus-visible, input:focus-visible { outline:3px solid #fff; outline-offset:3px; }
+      .month { display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; }
+      .days { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap:4px; text-align:center; }
+      .days button { padding:.15rem; }
+      button[aria-pressed="true"] { background:#084bf5; color:#fff; }
+      button:disabled { opacity:.45; cursor:default; }
+      footer { display:flex; flex-wrap:wrap; gap:10px; margin-top:1rem; }
+      label { display:grid; gap:6px; margin-top:1rem; }
+
+.badge-icon::before { content:""; width:.23em; height:.23em; border-radius:50%; background:currentColor; margin-top:.1em; }
+.badge-icon::after { content:""; width:.54em; height:.22em; border-radius:.17em .17em 0 0; background:currentColor; margin-bottom:.1em; }
+.badge-grid button { min-height:65px; }
+.badge-grid .active { background:#145e45; }
+.badge-grid .pending { background:#704b13; }
+.badge-grid .unknown { border-style:dashed; }
+.badge-grid small { display:block; font-size:.72rem; margin-top:.2rem; }
+.result { text-align:center; }
+.result footer { justify-content:center; }
+.result footer button { min-width:8rem; }
+.mark { color:#5bdf9c; font-size:clamp(3rem,13vh,8rem); line-height:1; margin:0; }
+.mark.failed { color:#ff777c; }
+@media (max-height: 600px) and (orientation:landscape) {
+  #kiosk { padding:12px 0; }
+  main:not(.home-screen) { margin-left:6%; width:min(74%,40rem); padding:12px 16px; }
+  h1 { margin:.25em 0; }
+  .month { margin-bottom:4px; }
+  .days button { min-height:42px; }
+  footer { margin-top:.5rem; }
+  label { margin-top:.5rem; }
+}

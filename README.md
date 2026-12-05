@@ -1,22 +1,32 @@
-# Temporary UniFi Badges pilot
+# Temporary UniFi Badges
 
-This standalone Home Assistant integration can run alongside badge printing. It uses regular UniFi users named Contractor 1, Contractor #1, Visitor 1, and so on. For the pilot, prepare a spare user with its card and recurring access policy, then deactivate it in UniFi. Use a Home Assistant administrator account to issue badges.
+This Home Assistant add-on lets employees issue and test reusable Visitor and Contractor badges at a local tablet. It manages regular UniFi Access users with pre-enrolled cards and existing access policies. SQLite stores the badge directory, leases and audit history in `/data/badges.sqlite3`. The expiry worker runs independently of Home Assistant Core.
 
-1. In Home Assistant, open Settings > Marketplace, choose Add from link, and enter the GitHub repository URL. Open Temporary UniFi Badges and install it. For a manual install, copy the repository's custom_components folder into the Home Assistant configuration directory.
-2. Add this to configuration.yaml. Use the local UniFi Access API origin, typically HTTPS on port 12445.
+## Install from the Add-on Store
 
-   ```yaml
-   temporary_unifi_badges:
-     url: https://unifi.example.local:12445
-     token: !secret temporary_unifi_badges_token
-   ```
+1. In Home Assistant, open **Settings → Add-ons → Add-on Store** (called **Marketplace** in newer versions). Open **Repositories** from the menu and add `https://github.com/hubertpi/temporary-unifi-badges`.
+2. Open **Temporary UniFi Badges** and choose **Install**. The store uses the version in `temporary_unifi_badges/config.yaml`. Later GitHub releases appear there as add-on updates once the version changes.
+3. Set the local Access API origin, typically `https://<controller>:12445`, and an Access API token with User & Group edit and System Log view permissions. Leave certificate verification enabled when the controller certificate is trusted. Keep tokens in Supervisor configuration and protect backups.
+4. Start with **Serve kiosk**, **Manage badges** and **Verified reader** off. This starts directory synchronization and allows a build and connectivity check before cutover. The add-on log reports directory failures.
+5. For tablet access, reserve its IPv4 address and allow it to reach only the selected host port on the HA server. Place a certificate and key under Home Assistant's `/ssl` directory, trusted by the tablet and valid for the kiosk hostname. Enter the filenames, tablet IP and a unique random pairing code of 24 characters or more. Enable **Serve kiosk**, start the add-on and pair on the tablet. The default URL is `https://<kiosk-host>:8443/`. Change the external port through the add-on's **Network** settings. Use LAN access and omit this port from WAN forwarding.
+6. Set the timezone, employee inactivity timeout and cache interval if needed. The defaults are America/Chicago, 120 seconds and 60 seconds. Complete the reader pilot and handoff in [Migration and rollback](MIGRATION.md) before enabling production management.
 
-   Add temporary_unifi_badges_token to secrets.yaml using an Access API token with User & Group edit permission. Certificate verification defaults to on. For a pilot with a self-signed controller certificate you can set verify_ssl: false under temporary_unifi_badges on a trusted connection.
-3. Restart Home Assistant. Under Settings > Dashboards > Resources, add /temporary_unifi_badges/dialog.js as a JavaScript module. If Resources is hidden, enable Advanced Mode in your profile.
-4. Paste dashboard.yaml into a manual card in the dashboard, then reload the dashboard.
+The add-on ignores reverse-proxy address headers and uses the actual tablet source IP. Use a direct LAN connection. The tablet receives a Secure, HttpOnly cookie after pairing. Every badge-changing request also requires a fresh successful employee NFC scan.
 
-Check the popup finds the spare badge and defaults to the current day in Home Assistant's timezone. Confirm that the badge opens only the intended doors during its normal schedule. To test expiration, issue it shortly before local midnight and check its UniFi status and a physical reader shortly after midnight. Repeat across a Home Assistant restart. If Home Assistant is stopped at midnight, check that it deactivates the badge after startup. To end a pilot early, deactivate the spare user in UniFi.
+## Choose or change the reader
 
-The integration saves the deadline before activation. It checks for overdue deadlines at startup and every 15 seconds, verifies the controller's status after each write, and retries failed revocations with a persistent notification. A failed or interrupted activation is also queued for revocation. Each badge requires an inactive UniFi user and no outstanding managed activation. The final date is inclusive. The cutoff is midnight at the start of the following day in Home Assistant's timezone.
+Open the add-on's **Configuration** tab. Set **Reader ID** to the UA-Ultra device ID and **Logical door ID** to that device's linked location ID. The UniFi Access Developer API device inventory at `GET /api/v1/developer/devices` exposes the device ID and `location_id`. Match the device by its alias and model in UniFi Access. Enter permitted employees' regular UniFi user IDs in **Authorized employee IDs**. An empty list grants nobody authorization. Temporary badge users are rejected even if their IDs appear on the list.
 
-The controller must accept status writes on its regular-user API. Test this version with a spare badge before wider use. A controller acknowledgment does not prove every door hub has received the update. If HA, the controller, or a door hub is offline, the badge can remain usable until the revocation reaches the hub. Before removing the integration or changing its controller, manually deactivate currently issued badges.
+When moving to another reader, turn **Verified reader** off, save the replacement reader and door IDs, and restart the add-on. Verify the new reader using the physical checks in the migration guide before turning **Verified reader** back on. Expiration can continue while kiosk issuance is paused.
+
+The installed Access controller returned documented NFC door-opening events with actor, grant result, timestamp, event ID and reader/door targets. The published Developer API WebSocket examples cover device notifications such as doorbells and remote unlocks. They did not establish a usable NFC authorization event. This version reads the documented `door_openings` system log once per second only during the scan prompt. It requires both configured IDs, a fresh NFC log and a unique event ID. It does not retain raw card identifiers. Read access to logs and a spare-card pilot are required before setting **Verified reader**. [Access API documentation location](https://community.ui.com/questions/Can-ubiquity-send-nofications-info-to-external-systems-on-events-like-door-access/512d77f5-f183-4238-9506-c2c1de26f8a6)
+
+## Fully Kiosk Browser
+
+Set the direct local HTTPS address as the Start URL. Launch at boot, lock orientation to landscape, use fullscreen/immersive mode and hide the address bar and navigation controls. Preserve browser cookies across reloads so pairing survives a tablet restart. The kiosk shows the catalog from its local database, returns home after inactivity and reconnects after Wi-Fi returns. Confirm the tablet trusts the kiosk certificate before locking down the browser.
+
+## Administration and tests
+
+Check the add-on log for synchronization problems and unresolved revocations. From a HA OS host shell with Docker access, run `docker exec addon_<repository-slug>_temporary_unifi_badges python /app/migration.py diagnostics` to view pending revocations and the last 100 history entries. Treat this output as administrative data. The command reads the add-on's local database.
+
+Run automated tests from the repository root after installing the add-on requirements and ensuring the host has IANA timezone data. `python -m unittest discover -s tests -v`. The legacy Home Assistant component files are retained while the deployed pilot is being migrated.

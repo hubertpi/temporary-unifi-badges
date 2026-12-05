@@ -1,0 +1,40 @@
+configuration:
+  controller_url:
+    name: UniFi Access API URL
+  api_token:
+    name: UniFi Access API token
+  verify_ssl:
+    name: Verify controller TLS certificate
+  reader_id:
+    name: Reader ID
+    description: Device ID of the selected UA-Ultra in UniFi Access.
+  door_id:
+    name: Logical door ID
+    description: Location ID linked to the selected reader.
+  employee_ids:
+    name: Authorized employee IDs
+    description: Regular UniFi user IDs permitted to authorize badge transactions.
+  timezone:
+    name: Expiration timezone
+  kiosk_pin:
+    name: Tablet pairing code
+  tablet_ip:
+    name: Tablet IPv4 address
+  tls_certificate:
+    name: HTTPS certificate filename
+  tls_key:
+    name: HTTPS private key filename
+  inactivity_seconds:
+    name: Tablet inactivity timeout in seconds
+  refresh_seconds:
+    name: Badge directory refresh interval in seconds
+  serve_kiosk:
+    name: Serve kiosk
+  manage_badges:
+    name: Manage badges
+    description: Enable after the old badge manager is stopped.
+  verified_reader:
+    name: Verified reader
+    description: Enable after validating physical NFC events from the selected reader.
+network:
+  8443/tcp: Direct HTTPS kiosk
