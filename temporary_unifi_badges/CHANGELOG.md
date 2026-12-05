@@ -1,0 +1,7 @@
+## 1.0.1
+
+- Wait for the next controller timestamp boundary before asking the employee to scan. This accommodates the second-resolution NFC timestamps observed on the installed Office Closet UA-Ultra.
+
+## 1.0.0
+
+- First Home Assistant Add-on Store version, with the existing branded kiosk, standalone SQLite-backed badge management, configurable reader and NFC verification.

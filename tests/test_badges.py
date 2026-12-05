@@ -152,6 +152,8 @@ class BadgeTests(IsolatedAsyncioTestCase):
     async def test_real_scan_boundary_and_verification(self):
         kiosk = self.kiosk
         tx = kiosk.start("activate", "visitor", "visitor1", self.cutoff_day())
+        self.assertGreaterEqual(tx["prompt_delay_ms"], 0)
+        self.assertLessEqual(tx["prompt_delay_ms"], 1000)
         tx["started"] -= 0.1
         future = time()
         self.client.events = [

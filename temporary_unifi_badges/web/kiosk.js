@@ -219,6 +219,8 @@ class BadgeKiosk {
     try {
       let tx = await this.api("transaction", {action, kind, id:badge.id, last_day:lastDay, activation_token:activationToken});
       const path = "transaction/" + tx.token;
+      // Access publishes scan timestamps at whole-second precision on some versions.
+      await new Promise(resolve => setTimeout(resolve, tx.prompt_delay_ms));
       if (!verifying) main.querySelector("h1").textContent = "Scan Your Employee Badge";
       prompt.textContent = verifying ? "Scan Badge to Test" : badge.name;
       const cancel = this.button(main, "Cancel", async () => {

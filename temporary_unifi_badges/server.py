@@ -7,6 +7,7 @@ import hmac
 import ipaddress
 import json
 import logging
+from math import ceil
 from pathlib import Path
 import re
 import secrets
@@ -70,10 +71,12 @@ class Kiosk:
                     raise ValueError
             except (ValueError, TypeError, OverflowError):
                 raise ControllerError("Choose today or a future date.") from None
+        started = time()
         transaction = {
             "token": secrets.token_urlsafe(24), "action": action, "kind": kind,
             "badge_id": user_id, "name": badge["name"], "last_day": last_day,
-            "state": "waiting", "started": time(), "changed": asyncio.Event(),
+            "state": "waiting", "started": started, "prompt_delay_ms": ceil((ceil(started) - started) * 1000),
+            "changed": asyncio.Event(),
         }
         self.current = transaction
         self.run_task = asyncio.create_task(self.run(transaction))
@@ -146,7 +149,7 @@ class Kiosk:
 
 
 def public_transaction(tx):
-    return {key: tx.get(key) for key in ("token", "state", "message", "name")}
+    return {key: tx.get(key) for key in ("token", "state", "message", "name", "prompt_delay_ms")}
 
 
 def kiosk_app(kiosk):
