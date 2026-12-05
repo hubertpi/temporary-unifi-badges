@@ -11,9 +11,6 @@ configuration:
   door_id:
     name: Logical door ID
     description: Location ID linked to the selected reader.
-  employee_ids:
-    name: Authorized employee IDs
-    description: Regular UniFi user IDs permitted to authorize badge transactions.
   timezone:
     name: Expiration timezone
   kiosk_pin:

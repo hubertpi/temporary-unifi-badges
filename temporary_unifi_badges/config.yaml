@@ -1,5 +1,5 @@
 name: Temporary UniFi Badges
-version: "1.0.7"
+version: "1.0.8"
 slug: temporary_unifi_badges
 description: Locally manage and verify reusable UniFi Access badges
 url: https://github.com/hubertpi/temporary-unifi-badges
@@ -27,7 +27,6 @@ options:
   verify_ssl: true
   reader_id: ""
   door_id: ""
-  employee_ids: []
   timezone: America/Chicago
   kiosk_pin: ""
   tablet_ip: ""
@@ -47,8 +46,6 @@ schema:
   verify_ssl: bool
   reader_id: str
   door_id: str
-  employee_ids:
-    - str
   timezone: str
   kiosk_pin: password
   tablet_ip: str

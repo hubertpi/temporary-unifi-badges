@@ -21,7 +21,7 @@ To test activation or deactivation from Ingress before tapping an employee badge
 
 ## Choose or change the reader
 
-Open the add-on's **Configuration** tab. Set **Reader ID** to the UA-Ultra device ID and **Logical door ID** to that device's linked location ID. The UniFi Access Developer API device inventory at `GET /api/v1/developer/devices` exposes the device ID and `location_id`. Match the device by its alias and model in UniFi Access. Enter permitted employees' regular UniFi user IDs in **Authorized employee IDs**. An empty list grants nobody authorization. Temporary badge users are rejected even if their IDs appear on the list.
+Open the add-on's **Configuration** tab. Set **Reader ID** to the UA-Ultra device ID and **Logical door ID** to that device's linked location ID. The UniFi Access Developer API device inventory at `GET /api/v1/developer/devices` exposes the device ID and `location_id`. Match the device by its alias and model in UniFi Access. Manage employee access to that door in UniFi. A fresh NFC grant for an active regular employee account authorizes the requested badge operation. Numbered temporary badge accounts cannot authorize operations.
 
 When moving to another reader, turn **Verified reader** off, save the replacement reader and door IDs, and restart the add-on. Verify the new reader using the physical checks in the migration guide before turning **Verified reader** back on. Expiration can continue while kiosk issuance is paused.
 

@@ -1,3 +1,7 @@
+## 1.0.8
+
+- Use UniFi's NFC access decision at the selected reader and door to authorize employees. Remove the separate list of employee IDs from the add-on settings.
+
 ## 1.0.7
 
 - Allow normal employee NFC authorization for every managed badge through Ingress once badge management is enabled.

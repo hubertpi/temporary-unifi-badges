@@ -76,8 +76,7 @@ class BadgeTests(IsolatedAsyncioTestCase):
         self.client = Controller()
         self.manager = Manager(self.client, self.store, ZONE, 60)
         self.kiosk = Kiosk(self.manager, {"manage_badges": True, "verified_reader": True,
-                                        "reader_id": "reader", "door_id": "door",
-                                        "employee_ids": ["employee", "visitor1"]})
+                                        "reader_id": "reader", "door_id": "door"})
         await self.manager.refresh()
 
     def cutoff_day(self, offset=0):
@@ -157,16 +156,17 @@ class BadgeTests(IsolatedAsyncioTestCase):
         self.assertLessEqual(tx["prompt_delay_ms"], 1000)
         tx["started"] -= 0.1
         future = time()
+        self.client.accounts["contractor1"]["status"] = "ACTIVE"
         self.client.events = [
             Scan("stale", "employee", tx["started"]-1, True),
-            Scan("other", "other", future, True),
+            Scan("temporary", "contractor1", future, True),
             Scan("denied", "employee", future, False),
-            Scan("employee-scan", "employee", future, True),
+            Scan("employee-scan", "other", future, True),
         ]
         await kiosk.run_task
         self.assertEqual(tx["state"], "success")
         self.assertEqual(self.store.db.execute(
-            "SELECT employee_id FROM history WHERE result='confirmed'").fetchone()[0], "employee")
+            "SELECT employee_id FROM history WHERE result='confirmed'").fetchone()[0], "other")
         self.assertFalse(self.store.claim_scan("employee-scan"))
 
         with self.assertRaisesRegex(ControllerError, "recent activation"):

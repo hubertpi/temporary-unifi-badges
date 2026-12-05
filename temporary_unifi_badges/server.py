@@ -51,8 +51,7 @@ class Kiosk:
 
     @property
     def can_check_reader(self):
-        return bool(self.settings["reader_id"] and self.settings["door_id"]
-                    and self.settings["employee_ids"])
+        return bool(self.settings["reader_id"] and self.settings["door_id"])
 
     def can_show_bypass(self, owner):
         user_id = self.settings.get("ingress_test_user")
@@ -75,7 +74,7 @@ class Kiosk:
         m = self.manager
         if action == "reader_check":
             if not owner or owner[0] != "ingress" or not self.can_check_reader:
-                raise ControllerError("Configure the reader and an authorized employee first.")
+                raise ControllerError("Configure the UniFi reader and its logical door first.")
         elif not self.can_manage:
             raise ControllerError("Badge issuance is paused until the pilot cutover.")
         if self.run_task and not self.run_task.done():
@@ -148,7 +147,7 @@ class Kiosk:
                         break
                     if not tx["started"] < scan.timestamp <= min(time(), tx["started"] + WAIT_SECONDS):
                         continue
-                    if not verify and (not scan.granted or scan.user_id not in self.settings["employee_ids"]):
+                    if not verify and not scan.granted:
                         continue
                     if not m.store.claim_scan(scan.id):
                         continue
@@ -361,10 +360,9 @@ def configuration():
         raise ValueError("Set a UniFi Access API token.")
     if settings["verified_reader"] and (
         not ID.fullmatch(settings["reader_id"]) or not ID.fullmatch(settings["door_id"])
-        or settings["reader_id"] == settings["door_id"] or not settings["employee_ids"]
-        or not all(ID.fullmatch(employee) for employee in settings["employee_ids"])
+        or settings["reader_id"] == settings["door_id"]
     ):
-        LOG.error("Reader authorization is paused. Configure distinct device and door IDs and an employee allowlist.")
+        LOG.error("Reader authorization is paused. Configure distinct device and door IDs.")
         settings["verified_reader"] = False
     return settings
 
