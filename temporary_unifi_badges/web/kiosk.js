@@ -124,14 +124,17 @@ class BadgeKiosk {
     let displayed;
     const refresh = async () => {
       if (!main.isConnected) return;
+      let nextRefresh = 8000;
       try {
-        const {badges, today} = await this.api("badges/" + kind);
+        const {badges, today, refreshing} = await this.api("badges/" + kind);
         if (!main.isConnected) return;
         const unknown = badges.some(badge => !badge.pending && !badge.duplicate &&
           !["ACTIVE", "DEACTIVATED"].includes(badge.status));
-        status.textContent = !badges.length ? "Waiting for the badge directory…" :
-          unknown ? "Refreshing badge status…" : "";
-        const snapshot = JSON.stringify([today, badges]);
+        const checking = refreshing && (unknown || !badges.length);
+        if (checking) nextRefresh = 2000;
+        status.textContent = checking ? "Checking badge status…" :
+          !badges.length ? "No badges available yet." : unknown ? "Some badge statuses are unavailable." : "";
+        const snapshot = JSON.stringify([today, badges, checking]);
         if (displayed !== snapshot) {
           displayed = snapshot;
           buttons.replaceChildren();
@@ -139,10 +142,11 @@ class BadgeKiosk {
             const [text, style] = badge.duplicate ? ["Duplicate", "pending"] : badge.pending
               ? ["Pending deactivation", "pending"] : badge.status === "ACTIVE"
               ? ["Active", "active"] : badge.status === "DEACTIVATED" ? ["Inactive", "inactive"]
-              : ["Unknown", "unknown"];
+              : [checking ? "Checking…" : "Unknown", "unknown"];
             const button = this.button(buttons, badge.name.split(/\s+/).pop(),
               () => this.calendar(label, kind, badge, today));
             button.className = style;
+            button.disabled = checking && style === "unknown";
             this.text(button, "small", text);
           }
         }
@@ -151,7 +155,7 @@ class BadgeKiosk {
         if (error.status === 401) return this.pair();
         status.textContent = "Could not refresh badge statuses. Retrying…";
       }
-      setTimeout(refresh, 8000);
+      setTimeout(refresh, nextRefresh);
     };
     await refresh();
   }

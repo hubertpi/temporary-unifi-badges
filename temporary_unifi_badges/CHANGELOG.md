@@ -1,3 +1,8 @@
+## 1.0.11
+
+- Show a checking state while unavailable badge statuses are being loaded.
+- Keep still-recent confirmed statuses visible during refresh failures and preserve fresh badge changes during a concurrent directory refresh.
+
 ## 1.0.10
 
 - Match the deactivation confirmation text size to activation.

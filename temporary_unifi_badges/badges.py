@@ -78,8 +78,7 @@ class Manager:
         self.refresh_seconds = refresh_seconds
         self.lock = asyncio.Lock()
         self.refresh_failed = False
-        self.last_refresh_failure = 0.0
-        self.status_revision = 0
+        self.refreshing = False
         self.synced_once = False
 
     @property
@@ -88,7 +87,6 @@ class Manager:
 
     async def refresh(self):
         # Keep the previous snapshot readable throughout the download.
-        revision = self.status_revision
         synced = now()
         rows = []
         for user in await self.client.users():
@@ -97,8 +95,13 @@ class Manager:
                 rows.append((user["id"], match[0], match[1].lower(),
                              int(match[2]), user.get("status"), synced))
         async with self.lock:
-            if self.status_revision != revision:
-                return
+            recent = {row["id"]: row for row in self.store.db.execute(
+                "SELECT id, kind, number, status, synced FROM directory WHERE synced >= ?", (synced,)
+            )}
+            for index, (user_id, name, kind, number, _, _) in enumerate(rows):
+                newer = recent.get(user_id)
+                if newer and newer["kind"] == kind and newer["number"] == number:
+                    rows[index] = (user_id, name, kind, number, newer["status"], newer["synced"])
             with self.store.db:
                 self.store.db.execute("DELETE FROM directory")
                 self.store.db.executemany("INSERT INTO directory VALUES (?, ?, ?, ?, ?, ?)", rows)
@@ -109,7 +112,7 @@ class Manager:
 
     async def refresh_cached_statuses(self):
         """Recheck known accounts when discovery is slow or unavailable."""
-        revision = self.status_revision
+        started = now()
         rows = self.store.db.execute("SELECT id, kind, number FROM directory").fetchall()
         limit = asyncio.Semaphore(3)
         results = []
@@ -128,12 +131,10 @@ class Manager:
             async with asyncio.timeout(10):
                 await asyncio.gather(*(read(row) for row in rows))
         async with self.lock:
-            if self.status_revision != revision:
-                return
             with self.store.db:
                 self.store.db.executemany(
-                    "UPDATE directory SET status = ?, synced = ? WHERE id = ?",
-                    results,
+                    "UPDATE directory SET status = ?, synced = ? WHERE id = ? AND synced < ?",
+                    ((*result, started) for result in results),
                 )
 
     def list_badges(self, kind):
@@ -146,8 +147,7 @@ class Manager:
         for row in rows:
             deadline = row["deadline"]
             pending = bool(row["pending"] or (deadline is not None and deadline <= now()))
-            stale = (row["synced"] <= self.last_refresh_failure
-                     or now() - row["synced"] > self.refresh_seconds * 2)
+            stale = now() - row["synced"] > self.refresh_seconds * 2
             status = row["status"] if not stale else None
             last_day = None
             if deadline is not None and not pending:
@@ -159,7 +159,6 @@ class Manager:
         return badges
 
     def update_cache(self, user_id, status):
-        self.status_revision += 1
         self.store.db.execute("UPDATE directory SET status = ?, synced = ? WHERE id = ?",
                               (status, now(), user_id))
 
@@ -188,7 +187,6 @@ class Manager:
                     with self.store.db:
                         self.store.put_lease(user_id, name, now(), True)
                         self.store.record(action, user_id, name, employee, previous, None, "pending")
-                    self.status_revision += 1
                     await self.client.set_status(user_id, "DEACTIVATED")
                 else:
                     deadline = cutoff(last_day, self.zone)
@@ -201,7 +199,6 @@ class Manager:
                         with self.store.db:
                             self.store.put_lease(user_id, name, deadline, True)
                             self.store.record(action, user_id, name, employee, previous, deadline, "pending")
-                        self.status_revision += 1
                         await self.client.set_status(user_id, "ACTIVE")
                         if deadline <= now():
                             raise ControllerError("The deadline passed during activation.")

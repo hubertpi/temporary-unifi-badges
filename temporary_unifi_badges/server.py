@@ -294,7 +294,8 @@ def kiosk_app(kiosk, *, ingress=False):
         kind = request.match_info["kind"]
         if kind not in KINDS:
             raise ValueError
-        return web.json_response({"badges": m.list_badges(kind), "today": m.today})
+        return web.json_response({"badges": m.list_badges(kind), "today": m.today,
+                                  "refreshing": m.refreshing})
 
     @routes.post("/api/transaction")
     async def start(request):
@@ -375,16 +376,19 @@ async def background(manager, manage):
             except sqlite3.Error:
                 LOG.exception("Could not refresh cached badge statuses")
 
+        manager.refreshing = True
         await check_cached_badges()
         while True:
+            manager.refreshing = True
             try:
                 await manager.refresh()
             except (ControllerError, TimeoutError, KeyError, TypeError, ValueError, sqlite3.Error) as err:
                 manager.refresh_failed = True
-                manager.last_refresh_failure = time()
                 detail = str(err) if isinstance(err, ControllerError) else type(err).__name__
                 LOG.warning("Badge directory refresh failed (%s). Checking cached badges.", detail)
                 await check_cached_badges()
+            finally:
+                manager.refreshing = False
             await asyncio.sleep(min(manager.refresh_seconds, 10) if manager.refresh_failed
                                 else manager.refresh_seconds)
 

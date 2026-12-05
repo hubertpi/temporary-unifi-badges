@@ -95,13 +95,13 @@ class BadgeTests(IsolatedAsyncioTestCase):
         self.client.fail = True
         with self.assertRaises(ControllerError):
             await self.manager.refresh()
-        self.manager.last_refresh_failure = time()
         self.assertIsNone(manager.list_badges("visitor")[0]["last_day"])
-        self.assertIsNone(self.manager.list_badges("visitor")[0]["status"])
+        self.assertEqual(self.manager.list_badges("visitor")[0]["status"], "DEACTIVATED")
         self.assertEqual(len(manager.list_badges("visitor")), 2)
 
     async def test_cached_badges_keep_individually_confirmed_statuses(self):
-        self.manager.last_refresh_failure = time()
+        with self.store.db:
+            self.store.db.execute("UPDATE directory SET synced = 0")
         self.client.accounts["contractor1"]["status"] = "ACTIVE"
         original = self.client.user
 
@@ -116,6 +116,25 @@ class BadgeTests(IsolatedAsyncioTestCase):
         self.assertIsNone(self.manager.list_badges("visitor")[0]["status"])
         self.assertEqual(len(self.manager.list_badges("visitor")), 1)
         self.assertIsNone(self.store.lease("contractor1"))
+
+    async def test_refresh_preserves_a_concurrent_activation_without_dropping_other_statuses(self):
+        requested = asyncio.Event()
+        deliver = asyncio.Event()
+
+        async def delayed():
+            requested.set()
+            await deliver.wait()
+            return [account("contractor1", "Contractor", "001"),
+                    account("visitor1", "Visitor", "001", "ACTIVE")]
+
+        self.client.users = delayed
+        refreshing = asyncio.create_task(self.manager.refresh())
+        await requested.wait()
+        await self.manager.modify("activate", "contractor", "contractor1", self.cutoff_day(), EMPLOYEE)
+        deliver.set()
+        await refreshing
+        self.assertEqual(self.manager.list_badges("contractor")[0]["status"], "ACTIVE")
+        self.assertEqual(self.manager.list_badges("visitor")[0]["status"], "ACTIVE")
 
     async def test_issue_extend_and_revoke(self):
         uid = "visitor1"
