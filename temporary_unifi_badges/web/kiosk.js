@@ -34,8 +34,8 @@ class BadgeKiosk {
 
   async boot() {
     try {
-      const {inactivity} = await this.api("settings");
-      this.inactivity = inactivity;
+      this.settings = await this.api("settings");
+      this.inactivity = this.settings.inactivity;
       this.home();
     } catch (error) {
       if (error.status === 401) {
@@ -146,6 +146,19 @@ class BadgeKiosk {
     const main = this.screen(badge.name);
     const active = badge.status === "ACTIVE";
     const back = () => this.badges(label, kind);
+    const returnToCalendar = () => this.calendar(label, kind, badge, today);
+    const canManage = this.settings.can_manage &&
+      (!this.settings.pilot_badge || badge.name === this.settings.pilot_badge);
+    if (!canManage) {
+      this.text(main, "p", "Badge changes are paused here.");
+      const actions = this.text(main, "footer", "");
+      if (this.settings.reader_check && badge.name === this.settings.pilot_badge) {
+        this.button(actions, "Test reader",
+          () => this.scan("reader_check", kind, badge, null, returnToCalendar));
+      }
+      this.button(actions, "Back", back);
+      return;
+    }
     if (badge.pending || badge.duplicate || !["ACTIVE", "DEACTIVATED"].includes(badge.status)) {
       this.text(main, "p", badge.pending ? "Deactivation pending." :
         badge.duplicate ? "Duplicate badge number." : "Badge status unavailable.");
@@ -172,7 +185,6 @@ class BadgeKiosk {
     field.append(input);
     const actions = this.text(main, "footer", "");
     this.button(actions, "Back", back);
-    const returnToCalendar = () => this.calendar(label, kind, badge, today);
     this.button(actions, active ? "Update expiration" : "Activate", () => {
       if (input.reportValidity()) this.scan(active ? "extend" : "activate", kind, badge, input.value, returnToCalendar);
     });
@@ -222,7 +234,8 @@ class BadgeKiosk {
       // Access publishes scan timestamps at whole-second precision on some versions.
       await new Promise(resolve => setTimeout(resolve, tx.prompt_delay_ms));
       if (!verifying) main.querySelector("h1").textContent = "Scan Your Employee Badge";
-      prompt.textContent = verifying ? "Scan Badge to Test" : badge.name;
+      prompt.textContent = verifying ? "Scan Badge to Test"
+        : action === "reader_check" ? "Reader test only. Badge access stays as it is." : badge.name;
       const cancel = this.button(main, "Cancel", async () => {
         cancel.disabled = true;
         try {
@@ -246,7 +259,8 @@ class BadgeKiosk {
       this.activeScan = null;
       if (tx.state !== "success") throw new Error(tx.message);
       const labels = {activate:"Badge Activated", extend:"Expiration Updated",
-        deactivate:"Badge Deactivated", verify:"Badge Verified"};
+        deactivate:"Badge Deactivated", verify:"Badge Verified",
+        reader_check:"The reader recognized your NFC scan."};
       this.result(tx.name, labels[action], action === "activate"
         ? [["Test", () => this.scan("verify", kind, badge, null, activated, tx.token)],
            ["Done", () => this.home()]]
@@ -264,7 +278,8 @@ class BadgeKiosk {
       const retry = () => this.scan(action, kind, badge, lastDay, back, activationToken);
       const detail = error instanceof TypeError || error.name === "AbortError"
         ? "Connection lost. Check badge status." : error.message;
-      this.result(badge.name, detail || "Could not confirm.", verifying
+      this.result(action === "reader_check" ? "Reader test" : badge.name,
+        detail || "Could not confirm.", verifying || action === "reader_check"
         ? [["Retry", retry], ["Back", back]] : [["Back", back], ["Done", () => this.home()]], true);
     }
   }

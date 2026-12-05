@@ -203,7 +203,7 @@ class BadgeTests(IsolatedAsyncioTestCase):
     async def test_pairing_cookie_and_origin(self):
         app = kiosk_app(Kiosk(self.manager, {
             "tablet_ip": "127.0.0.1", "kiosk_pin": "random kiosk key for test",
-            "inactivity_seconds": 120,
+            "inactivity_seconds": 120, "manage_badges": False,
         }))
         async with TestClient(TestServer(app)) as client:
             denied = await client.get("/api/settings")
@@ -246,6 +246,30 @@ class BadgeTests(IsolatedAsyncioTestCase):
                 self.assertEqual(another.status, 409)
                 returned = await client.post(path + "/cancel", json={}, headers=headers)
                 self.assertEqual(returned.status, 200)
+
+    async def test_reader_check_can_confirm_employee_without_issuing_badge(self):
+        kiosk = self.kiosk
+        kiosk.settings.update(tablet_ip="", kiosk_pin="", inactivity_seconds=120,
+                              ingress_test_badge="Contractor 001", manage_badges=False,
+                              verified_reader=False)
+        headers = {"X-Remote-User-Id": "ha-user", "Sec-Fetch-Site": "same-origin"}
+        payload = {"action": "reader_check", "kind": "contractor", "id": "contractor1"}
+        with self.assertRaisesRegex(ControllerError, "paused"):
+            kiosk.start("activate", "contractor", "contractor1", self.cutoff_day())
+        async with TestClient(TestServer(kiosk_app(kiosk, ingress=True))) as client:
+            with patch("server.SUPERVISOR_IP", "127.0.0.1"):
+                # Populate the fake controller after the transaction has an exact start time.
+                async def scans(since, reader_id, door_id):
+                    self.assertEqual((reader_id, door_id), ("reader", "door"))
+                    return [Scan("test", "employee", time(), True)]
+                self.client.scans = scans
+                response = await client.post("/api/transaction", json=payload, headers=headers)
+                self.assertEqual(response.status, 200)
+                kiosk.current["started"] -= 0.1
+                await kiosk.run_task
+                self.assertEqual(kiosk.current["state"], "success")
+        self.assertIsNone(self.store.lease("contractor1"))
+        self.assertEqual(self.client.accounts["contractor1"]["status"], "DEACTIVATED")
 
     async def test_unifi_rejects_partial_pages(self):
         client = UniFi(None, {"controller_url": "https://test", "api_token": "test", "verify_ssl": True})

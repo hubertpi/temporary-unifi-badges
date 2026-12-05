@@ -45,6 +45,15 @@ class Kiosk:
         self.run_task = None
         self.activation = None
 
+    @property
+    def can_manage(self):
+        return self.settings["manage_badges"] and self.settings["verified_reader"]
+
+    @property
+    def can_check_reader(self):
+        return bool(self.settings["reader_id"] and self.settings["door_id"]
+                    and self.settings["employee_ids"])
+
     def record(self, transaction, result, error=None):
         m = self.manager
         with m.store.db:
@@ -54,8 +63,11 @@ class Kiosk:
 
     def start(self, action, kind, user_id, last_day, activation_token=None, owner=None):
         m = self.manager
-        if not self.settings["manage_badges"] or not self.settings["verified_reader"]:
-            raise ControllerError("Reader setup is incomplete.")
+        if action == "reader_check":
+            if not owner or owner[0] != "ingress" or not self.can_check_reader:
+                raise ControllerError("Configure the reader and an authorized employee first.")
+        elif not self.can_manage:
+            raise ControllerError("Badge issuance is paused until the pilot cutover.")
         if self.run_task and not self.run_task.done():
             raise ControllerError("Finish the current scan first.")
         badge = next((row for row in m.list_badges(kind) if row["id"] == user_id), None)
@@ -128,8 +140,14 @@ class Kiosk:
                             continue
                         employee_name = " ".join(employee.get(key) or "" for key in ("first_name", "last_name")).strip()
                         self.state(tx, "processing")
-                        tx["name"] = await m.modify(action, tx["kind"], tx["badge_id"],
-                                                    tx["last_day"], (scan.user_id, employee_name))
+                        if action == "reader_check":
+                            with m.store.db:
+                                m.store.record(action, tx["badge_id"], tx["name"],
+                                               (scan.user_id, employee_name), None, None, "verified")
+                            tx["name"] = "Employee badge recognized"
+                        else:
+                            tx["name"] = await m.modify(action, tx["kind"], tx["badge_id"],
+                                                        tx["last_day"], (scan.user_id, employee_name))
                     if action == "activate":
                         tx["finished"] = time()
                         self.activation = tx
@@ -234,7 +252,13 @@ def kiosk_app(kiosk, *, ingress=False):
 
     @routes.get("/api/settings")
     async def options(_request):
-        return web.json_response({"inactivity": settings["inactivity_seconds"]})
+        pilot_badge = settings.get("ingress_test_badge", "") if ingress else ""
+        return web.json_response({
+            "inactivity": settings["inactivity_seconds"],
+            "can_manage": kiosk.can_manage and (not ingress or bool(pilot_badge)),
+            "pilot_badge": pilot_badge,
+            "reader_check": ingress and kiosk.can_check_reader,
+        })
 
     @routes.get("/api/badges/{kind}")
     async def directory(request):
@@ -247,7 +271,8 @@ def kiosk_app(kiosk, *, ingress=False):
     async def start(request):
         data = await request.json()
         action, kind, user_id = (data[key] for key in ("action", "kind", "id"))
-        if action not in ACTIONS or kind not in KINDS or not ID.fullmatch(user_id):
+        allowed_actions = ACTIONS | {"reader_check"} if ingress else ACTIONS
+        if action not in allowed_actions or kind not in KINDS or not ID.fullmatch(user_id):
             raise ValueError
         if ingress:
             allowed_badge = settings.get("ingress_test_badge", "")

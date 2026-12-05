@@ -1,3 +1,8 @@
+## 1.0.3
+
+- Add a read-only employee NFC check to the configured Home Assistant Ingress pilot badge.
+- Explain when badge changes are paused and show Test reader in place of Activate during the read-only pilot.
+
 ## 1.0.2
 
 - Add Home Assistant Ingress for a single configured pilot badge. Ingress uses the signed-in Home Assistant user and still requires employee NFC authorization for badge changes.
