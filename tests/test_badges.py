@@ -8,6 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import time
 from unittest import IsolatedAsyncioTestCase
+from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "temporary_unifi_badges"))
@@ -215,6 +216,36 @@ class BadgeTests(IsolatedAsyncioTestCase):
             self.assertTrue(response.cookies["kiosk"]["secure"])
             settings = await client.get("/api/settings", cookies={"kiosk": response.cookies["kiosk"].value})
             self.assertEqual(settings.status, 200)
+
+    async def test_ingress_requires_supervisor_login_and_scopes_pilot(self):
+        kiosk = self.kiosk
+        kiosk.settings.update(tablet_ip="", kiosk_pin="", inactivity_seconds=120,
+                              ingress_test_badge="Visitor 001")
+        headers = {"X-Remote-User-Id": "ha-user", "Sec-Fetch-Site": "same-origin"}
+        async with TestClient(TestServer(kiosk_app(kiosk, ingress=True))) as client:
+            wrong_proxy = await client.get("/api/settings", headers=headers)
+            self.assertEqual(wrong_proxy.status, 403)
+            with patch("server.SUPERVISOR_IP", "127.0.0.1"):
+                no_user = await client.get("/api/settings")
+                self.assertEqual(no_user.status, 403)
+                settings = await client.get("/api/settings", headers=headers)
+                self.assertEqual(settings.status, 200)
+                self.assertIn("frame-ancestors 'self'", settings.headers["Content-Security-Policy"])
+                body = {"action": "activate", "kind": "contractor", "id": "contractor1",
+                        "last_day": self.cutoff_day()}
+                cross_site = await client.post("/api/transaction", json=body,
+                                               headers=headers | {"Sec-Fetch-Site": "cross-site"})
+                self.assertEqual(cross_site.status, 403)
+                out_of_scope = await client.post("/api/transaction", json=body, headers=headers)
+                self.assertEqual(out_of_scope.status, 409)
+                body.update(kind="visitor", id="visitor1")
+                started = await client.post("/api/transaction", json=body, headers=headers)
+                self.assertEqual(started.status, 200)
+                path = "/api/transaction/" + (await started.json())["token"]
+                another = await client.get(path, headers=headers | {"X-Remote-User-Id": "other"})
+                self.assertEqual(another.status, 409)
+                returned = await client.post(path + "/cancel", json={}, headers=headers)
+                self.assertEqual(returned.status, 200)
 
     async def test_unifi_rejects_partial_pages(self):
         client = UniFi(None, {"controller_url": "https://test", "api_token": "test", "verify_ssl": True})

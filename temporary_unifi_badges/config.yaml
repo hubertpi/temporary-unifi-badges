@@ -1,5 +1,5 @@
 name: Temporary UniFi Badges
-version: "1.0.1"
+version: "1.0.2"
 slug: temporary_unifi_badges
 description: Locally manage and verify reusable UniFi Access badges
 url: https://github.com/hubertpi/temporary-unifi-badges
@@ -9,6 +9,11 @@ arch:
 startup: services
 boot: manual
 init: false
+ingress: true
+ingress_port: 8099
+panel_admin: true
+panel_title: Temporary Badges
+panel_icon: mdi:badge-account-outline
 ports:
   8443/tcp: 8443
 ports_description:
@@ -33,6 +38,7 @@ options:
   serve_kiosk: false
   manage_badges: false
   verified_reader: false
+  ingress_test_badge: ""
 schema:
   controller_url: url
   api_token: password
@@ -51,3 +57,4 @@ schema:
   serve_kiosk: bool
   manage_badges: bool
   verified_reader: bool
+  ingress_test_badge: str

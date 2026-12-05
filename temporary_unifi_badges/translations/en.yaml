@@ -19,7 +19,8 @@ configuration:
   kiosk_pin:
     name: Tablet pairing code
   tablet_ip:
-    name: Tablet IPv4 address
+    name: Optional tablet IPv4 address
+    description: Leave empty to allow paired clients on the local network.
   tls_certificate:
     name: HTTPS certificate filename
   tls_key:
@@ -36,5 +37,8 @@ configuration:
   verified_reader:
     name: Verified reader
     description: Enable after validating physical NFC events from the selected reader.
+  ingress_test_badge:
+    name: Ingress pilot badge name
+    description: Exact badge name in UniFi. Leave empty for read-only Ingress.
 network:
   8443/tcp: Direct HTTPS kiosk

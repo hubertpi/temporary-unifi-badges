@@ -13,7 +13,7 @@ class BadgeKiosk {
     const abort = new AbortController();
     const timer = setTimeout(() => abort.abort(), timeout);
     try {
-      const response = await fetch("/api/" + path, {
+      const response = await fetch("./api/" + path, {
         method: body ? "POST" : "GET",
         headers: body ? {"Content-Type":"application/json"} : undefined,
         body: body ? JSON.stringify(body) : undefined,
@@ -75,7 +75,7 @@ class BadgeKiosk {
     const logo = document.createElement("img");
     logo.className = "brand";
     logo.alt = "Technetics Group";
-    logo.src = "/assets/technetics-logo-original.png";
+    logo.src = "./assets/technetics-logo-original.png";
     this.root.replaceChildren(main, logo);
     if (title) this.text(main, "h1", title);
     return main;

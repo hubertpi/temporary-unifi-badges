@@ -1,3 +1,8 @@
+## 1.0.2
+
+- Add Home Assistant Ingress for a single configured pilot badge. Ingress uses the signed-in Home Assistant user and still requires employee NFC authorization for badge changes.
+- Make direct-LAN tablet IP restriction optional.
+
 ## 1.0.1
 
 - Wait for the next controller timestamp boundary before asking the employee to scan. This accommodates the second-resolution NFC timestamps observed on the installed Office Closet UA-Ultra.

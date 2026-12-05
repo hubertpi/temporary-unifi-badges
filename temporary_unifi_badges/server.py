@@ -31,6 +31,10 @@ ACTIONS = {"activate", "extend", "deactivate", "verify"}
 KINDS = {"visitor", "contractor"}
 ID = re.compile(r"[-A-Za-z0-9_]{1,128}")
 WAIT_SECONDS = 25
+SUPERVISOR_IP = "172.30.32.2"
+LOCAL_NETWORKS = tuple(ipaddress.IPv4Network(net) for net in (
+    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "127.0.0.0/8",
+))
 
 
 class Kiosk:
@@ -48,7 +52,7 @@ class Kiosk:
             m.store.record(transaction["action"], transaction["badge_id"], transaction["name"],
                            (None, None), lease["deadline"] if lease else None, None, result, error)
 
-    def start(self, action, kind, user_id, last_day, activation_token=None):
+    def start(self, action, kind, user_id, last_day, activation_token=None, owner=None):
         m = self.manager
         if not self.settings["manage_badges"] or not self.settings["verified_reader"]:
             raise ControllerError("Reader setup is incomplete.")
@@ -60,7 +64,7 @@ class Kiosk:
         if action == "verify":
             activation = self.activation
             if (not activation or activation["token"] != activation_token
-                    or activation["badge_id"] != user_id or activation["kind"] != kind
+                    or activation["badge_id"] != user_id or activation["kind"] != kind or activation["owner"] != owner
                     or time() - activation["finished"] > 300):
                 raise ControllerError("Open Test from a recent activation.")
         else:
@@ -74,7 +78,7 @@ class Kiosk:
         started = time()
         transaction = {
             "token": secrets.token_urlsafe(24), "action": action, "kind": kind,
-            "badge_id": user_id, "name": badge["name"], "last_day": last_day,
+            "badge_id": user_id, "name": badge["name"], "last_day": last_day, "owner": owner,
             "state": "waiting", "started": started, "prompt_delay_ms": ceil((ceil(started) - started) * 1000),
             "changed": asyncio.Event(),
         }
@@ -152,22 +156,37 @@ def public_transaction(tx):
     return {key: tx.get(key) for key in ("token", "state", "message", "name", "prompt_delay_ms")}
 
 
-def kiosk_app(kiosk):
+def kiosk_app(kiosk, *, ingress=False):
     settings = kiosk.settings
     m = kiosk.manager
-    device = ipaddress.ip_address(settings["tablet_ip"])
+    device = None
+    if not ingress and settings["tablet_ip"]:
+        device = ipaddress.IPv4Address(settings["tablet_ip"])
     pin = settings["kiosk_pin"]
     cookie = hmac.new(pin.encode(), b"temporary-unifi-badges kiosk", hashlib.sha256).hexdigest()
     pairing_failure_until = 0.0
 
     @web.middleware
     async def protect(request, handler):
-        if request.remote != str(device):
-            return web.Response(status=403)
-        if request.method == "POST" and (request.headers.get("Origin") != f"https://{request.host}"
+        if ingress:
+            principal = request.headers.get("X-Remote-User-Id")
+            if request.remote != SUPERVISOR_IP or not principal:
+                return web.Response(status=403)
+            request["owner"] = ("ingress", principal)
+            same_origin = request.headers.get("Sec-Fetch-Site") == "same-origin"
+        else:
+            try:
+                peer = ipaddress.IPv4Address(request.remote)
+            except (ValueError, TypeError):
+                return web.Response(status=403)
+            if not any(peer in subnet for subnet in LOCAL_NETWORKS) or (device and peer != device):
+                return web.Response(status=403)
+            request["owner"] = ("kiosk", str(peer))
+            same_origin = request.headers.get("Origin") == f"https://{request.host}"
+        if request.method == "POST" and (not same_origin
                                         or request.content_type != "application/json"):
             return web.Response(status=403)
-        if request.path.startswith("/api/") and request.path != "/api/pair":
+        if not ingress and request.path.startswith("/api/") and request.path != "/api/pair":
             if not hmac.compare_digest(request.cookies.get("kiosk", "").encode(), cookie.encode()):
                 return web.json_response({"message": "Pair this tablet with the kiosk."}, status=401)
         try:
@@ -176,9 +195,10 @@ def kiosk_app(kiosk):
             response = web.json_response({"message": str(err)}, status=409)
         except (ValueError, TypeError, KeyError):
             response = web.json_response({"message": "Invalid kiosk request."}, status=400)
+        ancestors = "'self'" if ingress else "'none'"
         response.headers.update({
             "Cache-Control": "no-store",
-            "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+            "Content-Security-Policy": f"default-src 'self'; frame-ancestors {ancestors}; base-uri 'none'; form-action 'self'",
             "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff",
         })
         return response
@@ -199,6 +219,8 @@ def kiosk_app(kiosk):
     @routes.post("/api/pair")
     async def pair(request):
         nonlocal pairing_failure_until
+        if ingress:
+            raise web.HTTPNotFound()
         if time() < pairing_failure_until:
             return web.json_response({"message": "Wait a moment and try again."}, status=429)
         supplied = (await request.json())["pin"]
@@ -227,12 +249,18 @@ def kiosk_app(kiosk):
         action, kind, user_id = (data[key] for key in ("action", "kind", "id"))
         if action not in ACTIONS or kind not in KINDS or not ID.fullmatch(user_id):
             raise ValueError
-        tx = kiosk.start(action, kind, user_id, data.get("last_day"), data.get("activation_token"))
+        if ingress:
+            allowed_badge = settings.get("ingress_test_badge", "")
+            badge = next((badge for badge in m.list_badges(kind) if badge["id"] == user_id), None)
+            if not allowed_badge or not badge or badge["name"] != allowed_badge:
+                raise ControllerError("Ingress can modify only the configured pilot badge.")
+        tx = kiosk.start(action, kind, user_id, data.get("last_day"),
+                         data.get("activation_token"), request["owner"])
         return web.json_response(public_transaction(tx))
 
     def lookup(request):
         tx = kiosk.current
-        if not tx or tx["token"] != request.match_info["token"]:
+        if not tx or tx["token"] != request.match_info["token"] or tx["owner"] != request["owner"]:
             raise ControllerError("Scan session ended. Start again.")
         return tx
 
@@ -313,12 +341,16 @@ async def main():
         manager = Manager(UniFi(session, settings), store, ZoneInfo(settings["timezone"]),
                           settings["refresh_seconds"])
         kiosk = Kiosk(manager, settings)
+        ingress_runner = web.AppRunner(kiosk_app(kiosk, ingress=True), access_log=None)
+        await ingress_runner.setup()
+        await web.TCPSite(ingress_runner, "0.0.0.0", 8099).start()
         runner = None
         if settings["serve_kiosk"]:
             try:
                 if len(settings["kiosk_pin"]) < 24:
                     raise ValueError("Set a random tablet pairing code of at least 24 characters.")
-                ipaddress.IPv4Address(settings["tablet_ip"])
+                if settings["tablet_ip"]:
+                    ipaddress.IPv4Address(settings["tablet_ip"])
                 ssl_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
                 ssl_context.minimum_version = ssl.TLSVersion.TLSv1_2
                 ssl_context.load_cert_chain(
@@ -342,6 +374,7 @@ async def main():
                     await kiosk.run_task
             if runner:
                 await runner.cleanup()
+            await ingress_runner.cleanup()
             try:
                 if settings["manage_badges"]:
                     write_leases(store, Path("/config/leases-for-rollback.json"))
