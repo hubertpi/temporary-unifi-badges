@@ -150,9 +150,12 @@ class BadgeKiosk {
     const canManage = this.settings.can_manage &&
       (!this.settings.pilot_badge || badge.name === this.settings.pilot_badge);
     if (!canManage) {
-      this.text(main, "p", "Badge changes are paused here.");
+      const canTest = this.settings.reader_check && badge.name === this.settings.pilot_badge;
+      this.text(main, "p", canTest
+        ? "Pilot setup: scan your employee badge to check the reader. Issuance is paused."
+        : "Badge changes are paused here.");
       const actions = this.text(main, "footer", "");
-      if (this.settings.reader_check && badge.name === this.settings.pilot_badge) {
+      if (canTest) {
         this.button(actions, "Test reader",
           () => this.scan("reader_check", kind, badge, null, returnToCalendar));
       }

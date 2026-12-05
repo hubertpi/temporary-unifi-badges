@@ -1,3 +1,8 @@
+## 1.0.4
+
+- Add a badge icon to the Home Assistant app listing.
+- Clarify which badge to scan for the pilot reader check.
+
 ## 1.0.3
 
 - Add a read-only employee NFC check to the configured Home Assistant Ingress pilot badge.
