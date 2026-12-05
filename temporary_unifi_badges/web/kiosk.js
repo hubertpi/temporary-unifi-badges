@@ -70,8 +70,9 @@ class BadgeKiosk {
     });
   }
 
-  screen(title) {
+  screen(title, kind) {
     const main = document.createElement("main");
+    if (kind === "contractor") main.classList.add("contractor-flow");
     const logo = document.createElement("img");
     logo.className = "brand";
     logo.alt = "Technetics Group";
@@ -113,8 +114,7 @@ class BadgeKiosk {
   }
 
   async badges(label, kind) {
-    const main = this.screen("Choose a " + label.toLowerCase() + " badge");
-    if (kind === "contractor") main.classList.add("contractor-selection");
+    const main = this.screen("Choose a " + label.toLowerCase() + " badge", kind);
     const status = this.text(main, "p", "Loading badges…");
     status.setAttribute("role", "status");
     const buttons = this.text(main, "div", "");
@@ -157,8 +157,7 @@ class BadgeKiosk {
   }
 
   calendar(label, kind, badge, today) {
-    const main = this.screen(badge.name);
-    if (kind === "contractor") main.classList.add("contractor-selection");
+    const main = this.screen(badge.name, kind);
     const active = badge.status === "ACTIVE";
     const back = () => this.badges(label, kind);
     const returnToCalendar = () => this.calendar(label, kind, badge, today);
@@ -241,7 +240,7 @@ class BadgeKiosk {
     const marker = {};
     this.activeScan = marker;
     const verifying = action === "verify";
-    const main = this.screen(verifying ? badge.name : "Badge authorization");
+    const main = this.screen(verifying ? badge.name : "Badge authorization", kind);
     const prompt = this.text(main, "p", "Preparing reader…");
     prompt.setAttribute("role", "status");
     try {
@@ -300,13 +299,13 @@ class BadgeKiosk {
       const labels = {activate:"Badge Activated", extend:"Expiration Updated",
         deactivate:"Badge Deactivated", verify:"Badge Verified",
         reader_check:"The reader recognized your NFC scan."};
-      this.result(tx.name, labels[action], action === "activate"
+      this.result(kind, tx.name, labels[action], action === "activate"
         ? [["Test", () => this.scan("verify", kind, badge, null, activated, tx.token)],
            ["Done", () => this.home()]]
         : [["Done", () => this.home()]]);
       const kiosk = this;
       function activated() {
-        kiosk.result(tx.name, labels.activate, [
+        kiosk.result(kind, tx.name, labels.activate, [
           ["Test", () => kiosk.scan("verify", kind, badge, null, activated, tx.token)],
           ["Done", () => kiosk.home()],
         ]);
@@ -317,22 +316,24 @@ class BadgeKiosk {
       const retry = () => this.scan(action, kind, badge, lastDay, back, activationToken);
       const detail = error instanceof TypeError || error.name === "AbortError"
         ? "Connection lost. Check badge status." : error.message;
-      this.result(action === "reader_check" ? "Reader test" : badge.name,
+      this.result(kind, action === "reader_check" ? "Reader test" : badge.name,
         detail || "Could not confirm.", verifying || action === "reader_check"
         ? [["Retry", retry], ["Back", back]] : [["Back", back], ["Done", () => this.home()]], true);
     }
   }
 
-  result(name, label, buttons, failed = false) {
-    const main = this.screen();
-    main.className = "result";
+  result(kind, name, label, buttons, failed = false) {
+    const main = this.screen("", kind);
+    main.classList.add("result");
     const mark = this.text(main, "p", failed ? "×" : "✓");
     mark.className = failed ? "mark failed" : "mark";
     mark.setAttribute("aria-hidden", "true");
     this.text(main, "h1", name);
     const status = this.text(main, "p", label);
     status.setAttribute("role", "status");
-    if (label === "Badge Activated") status.className = "activation-label";
+    if (label === "Badge Activated" || label === "Badge Deactivated") {
+      status.className = "confirmation-label";
+    }
     const actions = this.text(main, "footer", "");
     for (const [text, action] of buttons) this.button(actions, text, action);
     this.idle();

@@ -1,3 +1,8 @@
+## 1.0.10
+
+- Match the deactivation confirmation text size to activation.
+- Carry the subtle gold accent through contractor scan and result screens.
+
 ## 1.0.9
 
 - Enlarge the selected badge name on the employee scan screen and the Badge Activated message.

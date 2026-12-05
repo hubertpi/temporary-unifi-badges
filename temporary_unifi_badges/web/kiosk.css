@@ -42,11 +42,13 @@ html, body { margin:0; background:#061736; font: 17px system-ui, sans-serif; }
 .badge-grid .pending { background:#704b13; }
 .badge-grid .unknown { border-style:dashed; }
 .badge-grid small { display:block; font-size:.72rem; margin-top:.2rem; }
-.contractor-selection h1 { color:#ffdb81; }
-.contractor-selection .badge-grid button { border-color:#a68743; }
-.contractor-selection button[aria-pressed="true"] { outline:2px solid #ffc435; outline-offset:-2px; }
+main.contractor-flow { border-color:#6b5736; }
+.contractor-flow h1, .contractor-flow .scan-badge-name { color:#ffdb81; }
+.contractor-flow .badge-grid button { border-color:#a68743; }
+.contractor-flow footer button { border-color:#a68743; }
+.contractor-flow button[aria-pressed="true"] { outline:2px solid #ffc435; outline-offset:-2px; }
 .test-bypass { margin-inline-start:auto; }
-.scan-badge-name, .activation-label { font-size:clamp(1.4rem, 3vw, 1.75rem); font-weight:700; }
+.scan-badge-name, .confirmation-label { font-size:clamp(1.4rem, 3vw, 1.75rem); font-weight:700; }
 .result { text-align:center; }
 .result footer { justify-content:center; }
 .result footer button { min-width:8rem; }
