@@ -369,13 +369,22 @@ def configuration():
 
 async def background(manager, manage):
     async def refresh():
+        async def check_cached_badges():
+            try:
+                await manager.refresh_cached_statuses()
+            except sqlite3.Error:
+                LOG.exception("Could not refresh cached badge statuses")
+
+        await check_cached_badges()
         while True:
             try:
                 await manager.refresh()
             except (ControllerError, TimeoutError, KeyError, TypeError, ValueError, sqlite3.Error) as err:
                 manager.refresh_failed = True
                 manager.last_refresh_failure = time()
-                LOG.warning("Badge directory refresh failed (%s). Retaining cache.", type(err).__name__)
+                detail = str(err) if isinstance(err, ControllerError) else type(err).__name__
+                LOG.warning("Badge directory refresh failed (%s). Checking cached badges.", detail)
+                await check_cached_badges()
             await asyncio.sleep(min(manager.refresh_seconds, 10) if manager.refresh_failed
                                 else manager.refresh_seconds)
 

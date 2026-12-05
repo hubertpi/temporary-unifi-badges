@@ -250,8 +250,14 @@ class BadgeKiosk {
       // Access publishes scan timestamps at whole-second precision on some versions.
       await new Promise(resolve => setTimeout(resolve, tx.prompt_delay_ms));
       if (!verifying) main.querySelector("h1").textContent = "Scan Your Employee Badge";
-      prompt.textContent = verifying ? "Scan Badge to Test"
-        : action === "reader_check" ? "Reader test only. Badge access stays as it is." : badge.name;
+      if (verifying) {
+        prompt.textContent = "Scan Badge to Test";
+      } else if (action === "reader_check") {
+        prompt.textContent = "Reader test only. Badge access stays as it is.";
+      } else {
+        prompt.replaceChildren();
+        this.text(prompt, "span", badge.name).className = "scan-badge-name";
+      }
       const actions = this.text(main, "footer", "");
       const cancel = this.button(actions, "Cancel", async () => {
         cancel.disabled = true;
@@ -324,7 +330,9 @@ class BadgeKiosk {
     mark.className = failed ? "mark failed" : "mark";
     mark.setAttribute("aria-hidden", "true");
     this.text(main, "h1", name);
-    this.text(main, "p", label).setAttribute("role", "status");
+    const status = this.text(main, "p", label);
+    status.setAttribute("role", "status");
+    if (label === "Badge Activated") status.className = "activation-label";
     const actions = this.text(main, "footer", "");
     for (const [text, action] of buttons) this.button(actions, text, action);
     this.idle();

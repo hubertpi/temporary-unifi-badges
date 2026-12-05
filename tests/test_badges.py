@@ -100,6 +100,23 @@ class BadgeTests(IsolatedAsyncioTestCase):
         self.assertIsNone(self.manager.list_badges("visitor")[0]["status"])
         self.assertEqual(len(manager.list_badges("visitor")), 2)
 
+    async def test_cached_badges_keep_individually_confirmed_statuses(self):
+        self.manager.last_refresh_failure = time()
+        self.client.accounts["contractor1"]["status"] = "ACTIVE"
+        original = self.client.user
+
+        async def read_one(uid):
+            if uid == "visitor1":
+                raise ControllerError("Only this reader request failed.")
+            return await original(uid)
+
+        self.client.user = read_one
+        await self.manager.refresh_cached_statuses()
+        self.assertEqual(self.manager.list_badges("contractor")[0]["status"], "ACTIVE")
+        self.assertIsNone(self.manager.list_badges("visitor")[0]["status"])
+        self.assertEqual(len(self.manager.list_badges("visitor")), 1)
+        self.assertIsNone(self.store.lease("contractor1"))
+
     async def test_issue_extend_and_revoke(self):
         uid = "visitor1"
         await self.manager.modify("activate", "visitor", uid, self.cutoff_day(), EMPLOYEE)

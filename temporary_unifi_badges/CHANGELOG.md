@@ -1,3 +1,8 @@
+## 1.0.9
+
+- Enlarge the selected badge name on the employee scan screen and the Badge Activated message.
+- Check cached badges individually at startup and when full directory sync fails.
+
 ## 1.0.8
 
 - Use UniFi's NFC access decision at the selected reader and door to authorize employees. Remove the separate list of employee IDs from the add-on settings.

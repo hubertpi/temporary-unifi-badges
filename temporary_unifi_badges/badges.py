@@ -1,6 +1,7 @@
 """Persistent directory, leases and transaction history."""
 
 import asyncio
+from contextlib import suppress
 from datetime import date, datetime, time, timedelta
 import logging
 import re
@@ -105,6 +106,35 @@ class Manager:
             LOG.info("UniFi badge directory synchronized: %s badges", len(rows))
         self.synced_once = True
         self.refresh_failed = False
+
+    async def refresh_cached_statuses(self):
+        """Recheck known accounts when discovery is slow or unavailable."""
+        revision = self.status_revision
+        rows = self.store.db.execute("SELECT id, kind, number FROM directory").fetchall()
+        limit = asyncio.Semaphore(3)
+        results = []
+
+        async def read(row):
+            async with limit:
+                try:
+                    user = await self.client.user(row["id"])
+                except ControllerError:
+                    return
+            match = badge_name(user)
+            if match and match[1].lower() == row["kind"] and int(match[2]) == row["number"]:
+                results.append((user.get("status"), now(), row["id"]))
+
+        with suppress(TimeoutError):
+            async with asyncio.timeout(10):
+                await asyncio.gather(*(read(row) for row in rows))
+        async with self.lock:
+            if self.status_revision != revision:
+                return
+            with self.store.db:
+                self.store.db.executemany(
+                    "UPDATE directory SET status = ?, synced = ? WHERE id = ?",
+                    results,
+                )
 
     def list_badges(self, kind):
         rows = self.store.db.execute("""

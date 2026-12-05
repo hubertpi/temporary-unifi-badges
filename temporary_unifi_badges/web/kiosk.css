@@ -46,6 +46,7 @@ html, body { margin:0; background:#061736; font: 17px system-ui, sans-serif; }
 .contractor-selection .badge-grid button { border-color:#a68743; }
 .contractor-selection button[aria-pressed="true"] { outline:2px solid #ffc435; outline-offset:-2px; }
 .test-bypass { margin-inline-start:auto; }
+.scan-badge-name, .activation-label { font-size:clamp(1.4rem, 3vw, 1.75rem); font-weight:700; }
 .result { text-align:center; }
 .result footer { justify-content:center; }
 .result footer button { min-width:8rem; }
