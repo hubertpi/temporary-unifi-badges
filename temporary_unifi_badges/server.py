@@ -60,8 +60,8 @@ class Kiosk:
                 and bool(user_id) and owner == ("ingress", user_id))
 
     def can_bypass(self, tx):
-        return (self.can_show_bypass(tx["owner"]) and tx["action"] == "activate" and tx["state"] == "waiting"
-                and tx["name"] == self.settings.get("ingress_test_badge")
+        return (self.can_show_bypass(tx["owner"]) and tx["action"] in {"activate", "deactivate"}
+                and tx["state"] == "waiting"
                 and time() - tx["started"] < WAIT_SECONDS)
 
     def record(self, transaction, result, error=None):
@@ -284,7 +284,7 @@ def kiosk_app(kiosk, *, ingress=False):
         pilot_badge = settings.get("ingress_test_badge", "") if ingress else ""
         return web.json_response({
             "inactivity": settings["inactivity_seconds"],
-            "can_manage": kiosk.can_manage and (not ingress or bool(pilot_badge)),
+            "can_manage": kiosk.can_manage,
             "pilot_badge": pilot_badge,
             "reader_check": ingress and kiosk.can_check_reader,
             "test_bypass": kiosk.can_show_bypass(request["owner"]),
@@ -304,11 +304,11 @@ def kiosk_app(kiosk, *, ingress=False):
         allowed_actions = ACTIONS | {"reader_check"} if ingress else ACTIONS
         if action not in allowed_actions or kind not in KINDS or not ID.fullmatch(user_id):
             raise ValueError
-        if ingress:
+        if action == "reader_check":
             allowed_badge = settings.get("ingress_test_badge", "")
             badge = next((badge for badge in m.list_badges(kind) if badge["id"] == user_id), None)
             if not allowed_badge or not badge or badge["name"] != allowed_badge:
-                raise ControllerError("Ingress can modify only the configured pilot badge.")
+                raise ControllerError("Use the configured pilot badge for a reader check.")
         tx = kiosk.start(action, kind, user_id, data.get("last_day"),
                          data.get("activation_token"), request["owner"])
         return web.json_response(public_transaction(tx))

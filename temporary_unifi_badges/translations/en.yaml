@@ -39,12 +39,12 @@ configuration:
     description: Enable after validating physical NFC events from the selected reader.
   ingress_test_badge:
     name: Ingress pilot badge name
-    description: Exact badge name in UniFi. Leave empty for read-only Ingress.
+    description: Exact badge name in UniFi for the pre-cutover reader check.
   ingress_test_bypass:
-    name: Allow Ingress activation test bypass
-    description: Show a bypass on the configured pilot badge's activation prompt for a signed-in Home Assistant administrator.
+    name: Allow Ingress test bypass
+    description: Show a bypass on activation and deactivation prompts for the selected Home Assistant administrator.
   ingress_test_user:
     name: Ingress test administrator ID
-    description: Home Assistant user ID allowed to use the activation test bypass.
+    description: Home Assistant user ID allowed to use the test bypass.
 network:
   8443/tcp: Direct HTTPS kiosk

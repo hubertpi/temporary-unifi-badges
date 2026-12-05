@@ -15,9 +15,9 @@ For direct access, the add-on accepts local source addresses. If configured, the
 
 ## Test through Home Assistant Ingress
 
-Open the add-on and choose **Open Web UI**. Ingress uses Home Assistant authentication. Keep **Ingress pilot badge name** empty for read-only use. To run the physical pilot, enter the exact UniFi account name of the spare badge and follow the transfer sequence in the migration guide. Employee NFC authorization remains required for any change, and Ingress accepts changes only to that named badge. The direct kiosk listener can stay off during this test.
+Open the add-on and choose **Open Web UI**. Ingress uses Home Assistant authentication. For a read-only rehearsal before cutover, leave **Manage badges** off. Enter the exact UniFi account name of the spare badge in **Ingress pilot badge name** to show the reader check. After cutover, every managed badge can use the same employee NFC workflow in Ingress and on the direct kiosk. The direct kiosk listener can stay off during the Ingress test.
 
-To test activation from Ingress before tapping an employee badge, set **Ingress test administrator ID** to the Home Assistant user ID of your test administrator and enable **Allow Ingress activation test bypass**. On the pilot badge's scan screen, **Bypass for test** activates the badge with the chosen expiry and records the HA user in the audit history. The direct kiosk and other operations still require employee NFC. Switch the checkbox off after the test.
+To test activation or deactivation from Ingress before tapping an employee badge, set **Ingress test administrator ID** to the Home Assistant user ID of your test administrator and enable **Allow Ingress test bypass**. **Bypass for test** performs the requested operation and records the HA user in the audit history. Activation still uses the selected expiry. The direct kiosk, expiry changes and other Ingress users still require employee NFC. Switch the checkbox off after the test.
 
 ## Choose or change the reader
 

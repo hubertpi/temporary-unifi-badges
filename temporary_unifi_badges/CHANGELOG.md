@@ -1,3 +1,8 @@
+## 1.0.7
+
+- Allow normal employee NFC authorization for every managed badge through Ingress once badge management is enabled.
+- Allow the selected Home Assistant administrator to bypass NFC for test activation and deactivation of any managed badge in Ingress.
+
 ## 1.0.6
 
 - Refresh the open badge list from the add-on cache so it recovers automatically after UniFi reconnects.

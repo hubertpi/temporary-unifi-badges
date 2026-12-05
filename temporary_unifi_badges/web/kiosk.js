@@ -162,9 +162,7 @@ class BadgeKiosk {
     const active = badge.status === "ACTIVE";
     const back = () => this.badges(label, kind);
     const returnToCalendar = () => this.calendar(label, kind, badge, today);
-    const canManage = this.settings.can_manage &&
-      (!this.settings.pilot_badge || badge.name === this.settings.pilot_badge);
-    if (!canManage) {
+    if (!this.settings.can_manage) {
       const canTest = this.settings.reader_check && badge.name === this.settings.pilot_badge;
       this.text(main, "p", canTest
         ? "Pilot setup: scan your employee badge to check the reader. Issuance is paused."
@@ -268,8 +266,7 @@ class BadgeKiosk {
         }
       });
       let bypass;
-      if (action === "activate" && this.settings.test_bypass &&
-          badge.name === this.settings.pilot_badge) {
+      if (["activate", "deactivate"].includes(action) && this.settings.test_bypass) {
         bypass = this.button(actions, "Bypass for test", async () => {
           bypass.disabled = true;
           try {
