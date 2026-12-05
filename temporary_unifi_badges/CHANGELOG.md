@@ -1,3 +1,8 @@
+## 1.0.5
+
+- Add a configurable activation bypass for the selected pilot badge in authenticated Home Assistant Ingress.
+- Add a muted gold accent to contractor badge selection and its calendar.
+
 ## 1.0.4
 
 - Add a badge icon to the Home Assistant app listing.

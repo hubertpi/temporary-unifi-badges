@@ -1,5 +1,5 @@
 name: Temporary UniFi Badges
-version: "1.0.4"
+version: "1.0.5"
 slug: temporary_unifi_badges
 description: Locally manage and verify reusable UniFi Access badges
 url: https://github.com/hubertpi/temporary-unifi-badges
@@ -39,6 +39,8 @@ options:
   manage_badges: false
   verified_reader: false
   ingress_test_badge: ""
+  ingress_test_bypass: false
+  ingress_test_user: ""
 schema:
   controller_url: url
   api_token: password
@@ -58,3 +60,5 @@ schema:
   manage_badges: bool
   verified_reader: bool
   ingress_test_badge: str
+  ingress_test_bypass: bool
+  ingress_test_user: str

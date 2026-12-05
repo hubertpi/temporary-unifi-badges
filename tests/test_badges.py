@@ -271,6 +271,37 @@ class BadgeTests(IsolatedAsyncioTestCase):
         self.assertIsNone(self.store.lease("contractor1"))
         self.assertEqual(self.client.accounts["contractor1"]["status"], "DEACTIVATED")
 
+    async def test_activation_bypass_is_scoped_and_preserves_the_lease(self):
+        kiosk = self.kiosk
+        kiosk.settings.update(tablet_ip="", kiosk_pin="", inactivity_seconds=120,
+                              ingress_test_badge="Contractor 001", ingress_test_user="pilot-admin",
+                              ingress_test_bypass=False)
+        headers = {"X-Remote-User-Id": "pilot-admin", "Sec-Fetch-Site": "same-origin"}
+        body = {"action": "activate", "kind": "contractor", "id": "contractor1",
+                "last_day": self.cutoff_day()}
+        async with TestClient(TestServer(kiosk_app(kiosk, ingress=True))) as client:
+            with patch("server.SUPERVISOR_IP", "127.0.0.1"):
+                response = await client.post("/api/transaction", json=body, headers=headers)
+                path = "/api/transaction/" + (await response.json())["token"] + "/test-bypass"
+                disabled = await client.post(path, json={}, headers=headers)
+                self.assertEqual(disabled.status, 409)
+                kiosk.settings["ingress_test_bypass"] = True
+                denied = await client.post(path, json={},
+                                           headers=headers | {"X-Remote-User-Id": "other"})
+                self.assertEqual(denied.status, 409)
+                self.assertIsNone(self.store.lease("contractor1"))
+                accepted = await client.post(path, json={}, headers=headers)
+                self.assertEqual(accepted.status, 200)
+                duplicate = await client.post(path, json={}, headers=headers)
+                self.assertEqual(duplicate.status, 409)
+                await asyncio.wait_for(kiosk.run_task, 3)
+        self.assertEqual(self.client.accounts["contractor1"]["status"], "ACTIVE")
+        lease = self.store.lease("contractor1")
+        self.assertFalse(lease["pending"])
+        self.assertEqual(lease["deadline"], cutoff(self.cutoff_day(), ZONE))
+        entry = self.store.db.execute("SELECT employee_id FROM history WHERE result='confirmed'")
+        self.assertEqual(entry.fetchone()[0], "ha:pilot-admin")
+
     async def test_unifi_rejects_partial_pages(self):
         client = UniFi(None, {"controller_url": "https://test", "api_token": "test", "verify_ssl": True})
         first = {"data": [account("visitor1", "Visitor", "1")], "pagination": {"page_num": 1, "total": 2}}

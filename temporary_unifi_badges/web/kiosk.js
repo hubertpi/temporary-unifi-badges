@@ -114,6 +114,7 @@ class BadgeKiosk {
 
   async badges(label, kind) {
     const main = this.screen("Choose a " + label.toLowerCase() + " badge");
+    if (kind === "contractor") main.classList.add("contractor-selection");
     const status = this.text(main, "p", "Loading badges…");
     status.setAttribute("role", "status");
     const buttons = this.text(main, "div", "");
@@ -144,6 +145,7 @@ class BadgeKiosk {
 
   calendar(label, kind, badge, today) {
     const main = this.screen(badge.name);
+    if (kind === "contractor") main.classList.add("contractor-selection");
     const active = badge.status === "ACTIVE";
     const back = () => this.badges(label, kind);
     const returnToCalendar = () => this.calendar(label, kind, badge, today);
@@ -239,7 +241,8 @@ class BadgeKiosk {
       if (!verifying) main.querySelector("h1").textContent = "Scan Your Employee Badge";
       prompt.textContent = verifying ? "Scan Badge to Test"
         : action === "reader_check" ? "Reader test only. Badge access stays as it is." : badge.name;
-      const cancel = this.button(main, "Cancel", async () => {
+      const actions = this.text(main, "footer", "");
+      const cancel = this.button(actions, "Cancel", async () => {
         cancel.disabled = true;
         try {
           const cancelled = await this.api(path + "/cancel", {});
@@ -251,10 +254,27 @@ class BadgeKiosk {
           cancel.disabled = false;
         }
       });
+      let bypass;
+      if (action === "activate" && this.settings.test_bypass &&
+          badge.name === this.settings.pilot_badge) {
+        bypass = this.button(actions, "Bypass for test", async () => {
+          bypass.disabled = true;
+          try {
+            await this.api(path + "/test-bypass", {});
+          } catch (error) {
+            if (main.isConnected) {
+              prompt.textContent = error.message || "Test bypass could not be started.";
+              bypass.disabled = false;
+            }
+          }
+        });
+        bypass.className = "test-bypass";
+      }
       while (this.activeScan === marker && ["waiting","processing"].includes(tx.state)) {
         if (tx.state === "processing") {
           prompt.textContent = "Checking UniFi…";
           cancel.disabled = true;
+          if (bypass) bypass.disabled = true;
         }
         tx = await this.api(path + "?state=" + tx.state);
       }

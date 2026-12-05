@@ -54,6 +54,16 @@ class Kiosk:
         return bool(self.settings["reader_id"] and self.settings["door_id"]
                     and self.settings["employee_ids"])
 
+    def can_show_bypass(self, owner):
+        user_id = self.settings.get("ingress_test_user")
+        return (self.can_manage and bool(self.settings.get("ingress_test_bypass"))
+                and bool(user_id) and owner == ("ingress", user_id))
+
+    def can_bypass(self, tx):
+        return (self.can_show_bypass(tx["owner"]) and tx["action"] == "activate" and tx["state"] == "waiting"
+                and tx["name"] == self.settings.get("ingress_test_badge")
+                and time() - tx["started"] < WAIT_SECONDS)
+
     def record(self, transaction, result, error=None):
         m = self.manager
         with m.store.db:
@@ -104,13 +114,26 @@ class Kiosk:
         transaction["changed"].set()
         transaction["changed"] = asyncio.Event()
 
+    def succeed(self, tx):
+        if tx["action"] == "activate":
+            tx["finished"] = time()
+            self.activation = tx
+        self.state(tx, "success")
+
     async def run(self, tx):
         m = self.manager
         action = tx["action"]
         verify = action == "verify"
         message = "No scan received. Try again."
         try:
-            while time() - tx["started"] < WAIT_SECONDS:
+            while tx.get("test_bypass") or time() - tx["started"] < WAIT_SECONDS:
+                if tx.get("test_bypass"):
+                    tx["name"] = await m.modify(
+                        action, tx["kind"], tx["badge_id"], tx["last_day"],
+                        ("ha:" + tx["owner"][1], "Home Assistant test bypass"),
+                    )
+                    self.succeed(tx)
+                    return
                 try:
                     scans = await m.client.scans(
                         tx["started"], self.settings["reader_id"], self.settings["door_id"])
@@ -118,6 +141,8 @@ class Kiosk:
                 except (ControllerError, KeyError, TypeError):
                     message = "Reader events unavailable. Try again."
                     scans = ()
+                if tx.get("test_bypass"):
+                    continue
                 for scan in scans:
                     if time() - tx["started"] >= WAIT_SECONDS:
                         break
@@ -134,7 +159,14 @@ class Kiosk:
                         await m.verify(tx["kind"], tx["badge_id"])
                         self.record(tx, "verified")
                     else:
-                        employee = await m.client.user(scan.user_id)
+                        try:
+                            employee = await m.client.user(scan.user_id)
+                        except ControllerError:
+                            if tx.get("test_bypass"):
+                                break
+                            raise
+                        if tx.get("test_bypass"):
+                            break
                         if (badge_name(employee) or employee.get("status") != "ACTIVE"
                                 or time() - tx["started"] >= WAIT_SECONDS):
                             continue
@@ -148,10 +180,7 @@ class Kiosk:
                         else:
                             tx["name"] = await m.modify(action, tx["kind"], tx["badge_id"],
                                                         tx["last_day"], (scan.user_id, employee_name))
-                    if action == "activate":
-                        tx["finished"] = time()
-                        self.activation = tx
-                    self.state(tx, "success")
+                    self.succeed(tx)
                     return
                 await asyncio.sleep(1)
             self.record(tx, "timeout", message)
@@ -251,13 +280,14 @@ def kiosk_app(kiosk, *, ingress=False):
         return response
 
     @routes.get("/api/settings")
-    async def options(_request):
+    async def options(request):
         pilot_badge = settings.get("ingress_test_badge", "") if ingress else ""
         return web.json_response({
             "inactivity": settings["inactivity_seconds"],
             "can_manage": kiosk.can_manage and (not ingress or bool(pilot_badge)),
             "pilot_badge": pilot_badge,
             "reader_check": ingress and kiosk.can_check_reader,
+            "test_bypass": kiosk.can_show_bypass(request["owner"]),
         })
 
     @routes.get("/api/badges/{kind}")
@@ -305,6 +335,15 @@ def kiosk_app(kiosk, *, ingress=False):
             with suppress(asyncio.CancelledError):
                 await kiosk.run_task
             kiosk.state(tx, "failed", "Scan cancelled.")
+        return web.json_response(public_transaction(tx))
+
+    @routes.post("/api/transaction/{token}/test-bypass")
+    async def test_bypass(request):
+        tx = lookup(request)
+        if not kiosk.can_bypass(tx):
+            raise ControllerError("Test bypass is unavailable for this transaction.")
+        tx["test_bypass"] = True
+        kiosk.state(tx, "processing")
         return web.json_response(public_transaction(tx))
 
     app = web.Application(middlewares=[protect], client_max_size=4096)

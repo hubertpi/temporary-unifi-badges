@@ -17,6 +17,8 @@ For direct access, the add-on accepts local source addresses. If configured, the
 
 Open the add-on and choose **Open Web UI**. Ingress uses Home Assistant authentication. Keep **Ingress pilot badge name** empty for read-only use. To run the physical pilot, enter the exact UniFi account name of the spare badge and follow the transfer sequence in the migration guide. Employee NFC authorization remains required for any change, and Ingress accepts changes only to that named badge. The direct kiosk listener can stay off during this test.
 
+To test activation from Ingress before tapping an employee badge, set **Ingress test administrator ID** to the Home Assistant user ID of your test administrator and enable **Allow Ingress activation test bypass**. On the pilot badge's scan screen, **Bypass for test** activates the badge with the chosen expiry and records the HA user in the audit history. The direct kiosk and other operations still require employee NFC. Switch the checkbox off after the test.
+
 ## Choose or change the reader
 
 Open the add-on's **Configuration** tab. Set **Reader ID** to the UA-Ultra device ID and **Logical door ID** to that device's linked location ID. The UniFi Access Developer API device inventory at `GET /api/v1/developer/devices` exposes the device ID and `location_id`. Match the device by its alias and model in UniFi Access. Enter permitted employees' regular UniFi user IDs in **Authorized employee IDs**. An empty list grants nobody authorization. Temporary badge users are rejected even if their IDs appear on the list.
