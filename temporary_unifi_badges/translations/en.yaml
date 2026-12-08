@@ -14,7 +14,8 @@ configuration:
   timezone:
     name: Expiration timezone
   kiosk_pin:
-    name: Tablet pairing code
+    name: Tablet pairing PIN
+    description: Enter exactly four digits. Changing the PIN requires pairing again.
   tablet_ip:
     name: Optional tablet IPv4 address
     description: Leave empty to allow paired clients on the local network.

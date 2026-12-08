@@ -8,6 +8,7 @@ import ipaddress
 import json
 import logging
 from math import ceil
+import os
 from pathlib import Path
 import re
 import secrets
@@ -31,6 +32,7 @@ ACTIONS = {"activate", "extend", "deactivate", "verify"}
 KINDS = {"visitor", "contractor"}
 ID = re.compile(r"[-A-Za-z0-9_]{1,128}")
 WAIT_SECONDS = 25
+PAIRING_PIN = re.compile(r"[0-9]{4}")
 SUPERVISOR_IP = "172.30.32.2"
 LOCAL_NETWORKS = tuple(ipaddress.IPv4Network(net) for net in (
     "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "127.0.0.0/8",
@@ -209,15 +211,32 @@ def public_transaction(tx):
     return {key: tx.get(key) for key in ("token", "state", "message", "name", "prompt_delay_ms")}
 
 
-def kiosk_app(kiosk, *, ingress=False):
+def pairing_cookie(pin, secret_path=Path("/data/kiosk-pairing-secret")):
+    """Keep the cookie unguessable with a short PIN and rotate it when the PIN changes."""
+    try:
+        secret = secret_path.read_bytes()
+    except FileNotFoundError:
+        secret = secrets.token_bytes(32)
+        try:
+            with os.fdopen(os.open(secret_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as key:
+                key.write(secret)
+        except FileExistsError:
+            secret = secret_path.read_bytes()
+    if len(secret) != 32:
+        raise ValueError("Invalid stored kiosk pairing secret.")
+    return hmac.new(secret, b"temporary-unifi-badges kiosk:" + pin.encode(), hashlib.sha256).hexdigest()
+
+
+def kiosk_app(kiosk, *, ingress=False, pairing_secret_path=Path("/data/kiosk-pairing-secret")):
     settings = kiosk.settings
     m = kiosk.manager
     device = None
     if not ingress and settings["tablet_ip"]:
         device = ipaddress.IPv4Address(settings["tablet_ip"])
     pin = settings["kiosk_pin"]
-    cookie = hmac.new(pin.encode(), b"temporary-unifi-badges kiosk", hashlib.sha256).hexdigest()
+    cookie = None if ingress else pairing_cookie(pin, pairing_secret_path)
     pairing_failure_until = 0.0
+    pairing_failures = 0
 
     @web.middleware
     async def protect(request, handler):
@@ -271,15 +290,21 @@ def kiosk_app(kiosk, *, ingress=False):
 
     @routes.post("/api/pair")
     async def pair(request):
-        nonlocal pairing_failure_until
+        nonlocal pairing_failure_until, pairing_failures
         if ingress:
             raise web.HTTPNotFound()
         if time() < pairing_failure_until:
             return web.json_response({"message": "Wait a moment and try again."}, status=429)
         supplied = (await request.json())["pin"]
         if not isinstance(supplied, str) or not hmac.compare_digest(supplied.encode(), pin.encode()):
-            pairing_failure_until = time() + 3
+            pairing_failures += 1
+            if pairing_failures >= 5:
+                pairing_failure_until = time() + 300
+                pairing_failures = 0
+            else:
+                pairing_failure_until = time() + 3
             return web.json_response({"message": "Pairing code did not match."}, status=401)
+        pairing_failures = 0
         response = web.json_response({})
         response.set_cookie("kiosk", cookie, secure=True, httponly=True, samesite="Strict",
                             max_age=365 * 86400)
@@ -429,8 +454,8 @@ async def main():
         runner = None
         if settings["serve_kiosk"]:
             try:
-                if len(settings["kiosk_pin"]) < 24:
-                    raise ValueError("Set a random tablet pairing code of at least 24 characters.")
+                if not PAIRING_PIN.fullmatch(settings["kiosk_pin"]):
+                    raise ValueError("Set a 4-digit tablet pairing PIN.")
                 if settings["tablet_ip"]:
                     ipaddress.IPv4Address(settings["tablet_ip"])
                 ssl_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)

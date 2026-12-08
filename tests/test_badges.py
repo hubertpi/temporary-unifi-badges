@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "temporary_unifi_ba
 from aiohttp.test_utils import TestClient, TestServer
 from badges import ControllerError, Manager, Store, cutoff
 from migration import import_leases, write_leases
-from server import Kiosk, kiosk_app
+from server import Kiosk, PAIRING_PIN, kiosk_app, pairing_cookie
 from unifi import Scan, UniFi, parse_scan
 
 ZONE = ZoneInfo("America/Chicago")
@@ -246,22 +246,51 @@ class BadgeTests(IsolatedAsyncioTestCase):
         write_leases(self.store, output)
         self.assertEqual(json.loads(output.read_text())["data"], data)
 
+    def test_pairing_pin_and_persistent_secret(self):
+        self.assertIsNotNone(PAIRING_PIN.fullmatch("0123"))
+        for invalid in ("", "123", "12345", "abcd", "1234\n", "１２３４"):
+            self.assertIsNone(PAIRING_PIN.fullmatch(invalid))
+        secret_path = Path(self.temp.name) / "pairing-secret"
+        cookie = pairing_cookie("0123", secret_path)
+        self.assertEqual(len(cookie), 64)
+        self.assertEqual(cookie, pairing_cookie("0123", secret_path))
+        self.assertNotEqual(cookie, pairing_cookie("1234", secret_path))
+        self.assertNotEqual(cookie, pairing_cookie("0123", Path(self.temp.name) / "other-secret"))
+
     async def test_pairing_cookie_and_origin(self):
         app = kiosk_app(Kiosk(self.manager, {
-            "tablet_ip": "127.0.0.1", "kiosk_pin": "random kiosk key for test",
+            "tablet_ip": "127.0.0.1", "kiosk_pin": "0123",
             "inactivity_seconds": 120, "manage_badges": False,
-        }))
+        }), pairing_secret_path=Path(self.temp.name) / "pairing-secret")
         async with TestClient(TestServer(app)) as client:
             denied = await client.get("/api/settings")
             self.assertEqual(denied.status, 401)
-            no_origin = await client.post("/api/pair", json={"pin": "random kiosk key for test"})
+            no_origin = await client.post("/api/pair", json={"pin": "0123"})
             self.assertEqual(no_origin.status, 403)
-            response = await client.post("/api/pair", json={"pin": "random kiosk key for test"},
+            response = await client.post("/api/pair", json={"pin": "0123"},
                                          headers={"Origin": f"https://127.0.0.1:{client.server.port}"})
             self.assertTrue(response.cookies["kiosk"]["httponly"])
             self.assertTrue(response.cookies["kiosk"]["secure"])
             settings = await client.get("/api/settings", cookies={"kiosk": response.cookies["kiosk"].value})
             self.assertEqual(settings.status, 200)
+
+    async def test_pairing_rate_limit(self):
+        app = kiosk_app(Kiosk(self.manager, {
+            "tablet_ip": "127.0.0.1", "kiosk_pin": "0123",
+            "inactivity_seconds": 120, "manage_badges": False,
+        }), pairing_secret_path=Path(self.temp.name) / "pairing-secret")
+        async with TestClient(TestServer(app)) as client:
+            headers = {"Origin": f"https://127.0.0.1:{client.server.port}"}
+            with patch("server.time", return_value=1000) as clock:
+                for _ in range(5):
+                    wrong = await client.post("/api/pair", json={"pin": "9999"}, headers=headers)
+                    self.assertEqual(wrong.status, 401)
+                    clock.return_value += 3
+                blocked = await client.post("/api/pair", json={"pin": "0123"}, headers=headers)
+                self.assertEqual(blocked.status, 429)
+                clock.return_value += 300
+                paired = await client.post("/api/pair", json={"pin": "0123"}, headers=headers)
+                self.assertEqual(paired.status, 200)
 
     async def test_ingress_requires_supervisor_login_and_scopes_pilot(self):
         kiosk = self.kiosk

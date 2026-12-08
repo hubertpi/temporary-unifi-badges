@@ -50,14 +50,21 @@ class BadgeKiosk {
 
   pair() {
     const main = this.screen("Pair this tablet");
-    const label = this.text(main, "label", "Pairing code");
+    const label = this.text(main, "label", "4-digit pairing PIN");
     const input = document.createElement("input");
     input.type = "password";
+    input.inputMode = "numeric";
+    input.maxLength = 4;
     input.autocomplete = "off";
+    input.addEventListener("input", () => { input.value = input.value.replace(/[^0-9]/g, "").slice(0, 4); });
     label.append(input);
     const status = this.text(main, "p", "");
     status.setAttribute("role", "status");
     const submit = this.button(main, "Pair", async () => {
+      if (!/^[0-9]{4}$/.test(input.value)) {
+        status.textContent = "Enter a 4-digit PIN.";
+        return;
+      }
       submit.disabled = true;
       try {
         await this.api("pair", {pin:input.value});

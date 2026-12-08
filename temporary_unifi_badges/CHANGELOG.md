@@ -1,3 +1,10 @@
+## 1.0.13
+
+- Use a four-digit tablet pairing PIN and numeric keyboard. Existing installations must configure a new PIN and pair the tablet again.
+- Protect persistent HTTPS session cookies with a random installation secret; changing the PIN invalidates old cookies.
+- Throttle failed pairing attempts with a five-minute cooldown after five failures.
+- Keep existing HTTPS certificate configuration and employee NFC authorization unchanged.
+
 ## 1.0.12
 
 - Show a dedicated authorization failure screen with Retry and Back when an employee scan is denied.
