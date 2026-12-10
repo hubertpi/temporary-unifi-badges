@@ -62,7 +62,8 @@ class UniFi:
     async def request(self, method, path, **kwargs):
         started = monotonic()
         # Do not log headers, bodies, user IDs or credential material.
-        endpoint = "/users/:id" if path.startswith("/users/") else path
+        endpoint = ("/users/:id" if path.startswith("/users/") else
+                    "/credentials/nfc_cards/tokens/:token" if path.startswith("/credentials/nfc_cards/tokens/") else path)
         try:
             async with self.session.request(
                 method, self.base + path, headers=self.headers,
@@ -97,6 +98,29 @@ class UniFi:
         await self.request("PUT", "/users/" + quote(user_id, safe=""), json={"status": status})
         if (await self.user(user_id)).get("status") != status:
             raise ControllerError("UniFi did not confirm the badge status.")
+
+    async def reapply_card_alias(self, user_id):
+        """Experimental metadata-only write. Never assign, remove or change access."""
+        user = await self.user(user_id)
+        if user.get("status") != "ACTIVE":
+            raise ControllerError("Credential refresh skipped: badge is no longer active.")
+        cards = user.get("nfc_cards")
+        if not isinstance(cards, list) or not 1 <= len(cards) <= 4:
+            raise ControllerError("Credential refresh skipped: no supported card list.")
+        count = 0
+        for card in cards:
+            token = card.get("token") if isinstance(card, dict) else None
+            if not isinstance(token, str) or not token or len(token) > 256:
+                raise ControllerError("Credential refresh skipped: invalid card reference.")
+            path = "/credentials/nfc_cards/tokens/" + quote(token, safe="")
+            detail = (await self.request("GET", path)).get("data")
+            if (not isinstance(detail, dict) or detail.get("user_id") != user_id
+                    or detail.get("token") != token or detail.get("status") != "assigned"
+                    or not isinstance(detail.get("alias"), str)):
+                raise ControllerError("Credential refresh skipped: card ownership or alias not confirmed.")
+            await self.request("PUT", path, json={"alias": detail["alias"]})
+            count += 1
+        return count
 
     async def users(self):
         seen = {}
