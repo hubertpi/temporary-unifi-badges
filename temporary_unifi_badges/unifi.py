@@ -4,7 +4,7 @@ import asyncio
 import logging
 from time import monotonic
 from dataclasses import dataclass
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import aiohttp
 
@@ -58,6 +58,7 @@ class UniFi:
         self.base = settings["controller_url"].rstrip("/") + "/api/v1/developer"
         self.headers = {"Authorization": "Bearer " + settings["api_token"]}
         self.verify_ssl = settings["verify_ssl"]
+        self.hub_refresh = HubRefresh(settings)
 
     async def request(self, method, path, **kwargs):
         started = monotonic()
@@ -98,29 +99,6 @@ class UniFi:
         await self.request("PUT", "/users/" + quote(user_id, safe=""), json={"status": status})
         if (await self.user(user_id)).get("status") != status:
             raise ControllerError("UniFi did not confirm the badge status.")
-
-    async def reapply_card_alias(self, user_id):
-        """Experimental metadata-only write. Never assign, remove or change access."""
-        user = await self.user(user_id)
-        if user.get("status") != "ACTIVE":
-            raise ControllerError("Credential refresh skipped: badge is no longer active.")
-        cards = user.get("nfc_cards")
-        if not isinstance(cards, list) or not 1 <= len(cards) <= 4:
-            raise ControllerError("Credential refresh skipped: no supported card list.")
-        count = 0
-        for card in cards:
-            token = card.get("token") if isinstance(card, dict) else None
-            if not isinstance(token, str) or not token or len(token) > 256:
-                raise ControllerError("Credential refresh skipped: invalid card reference.")
-            path = "/credentials/nfc_cards/tokens/" + quote(token, safe="")
-            detail = (await self.request("GET", path)).get("data")
-            if (not isinstance(detail, dict) or detail.get("user_id") != user_id
-                    or detail.get("token") != token or detail.get("status") != "assigned"
-                    or not isinstance(detail.get("alias"), str)):
-                raise ControllerError("Credential refresh skipped: card ownership or alias not confirmed.")
-            await self.request("PUT", path, json={"alias": detail["alias"]})
-            count += 1
-        return count
 
     async def users(self):
         seen = {}
@@ -180,3 +158,156 @@ class UniFi:
             if not hits or len(hits) < 100 and ("total" not in body or body["total"] <= page * len(hits)):
                 return sorted(scans, key=lambda scan: scan.timestamp)
         raise ControllerError("The reader log window contains too many events.")
+
+
+class HubRefresh:
+    """Optional UniFi OS session, isolated from the official Developer API.
+
+    Internal paths and topology shape follow hjdhjd/unifi-access:
+    src/transport/auth.ts, src/client/client.ts, src/devices/endpoints.ts.
+    Alias-only writes are an experiment, not a documented synchronization command.
+    """
+
+    def __init__(self, settings):
+        host = urlsplit(settings["controller_url"]).hostname
+        authority = "[" + host + "]" if ":" in host else host
+        self.origin = "https://" + authority
+        self.username = settings.get("sync_username", "")
+        self.password = settings.get("sync_password", "")
+        self.verify_ssl = settings.get("sync_verify_ssl", True)
+        self.reader_id = settings.get("reader_id", "")
+        self.cookie = None
+        self.csrf = None
+        self.retry_after = 0
+        self.lock = asyncio.Lock()
+
+    async def login(self, session):
+        if not self.username or not self.password:
+            raise ControllerError("Configure the local UniFi sync username and password.")
+        if monotonic() < self.retry_after:
+            raise ControllerError("Internal login is in cooldown after a failed attempt.")
+        # One login attempt per minute at most, including failed TLS handshakes.
+        self.retry_after = monotonic() + 60
+        headers = {}
+        async with session.get(self.origin + "/", ssl=self.verify_ssl,
+                               allow_redirects=False) as response:
+            if response.status == 429 or response.status >= 500:
+                raise ControllerError(f"UniFi OS root returned HTTP {response.status}.")
+            if 200 <= response.status < 300 and response.headers.get("X-CSRF-Token"):
+                headers["X-CSRF-Token"] = response.headers["X-CSRF-Token"]
+        async with session.post(
+            self.origin + "/api/auth/login", ssl=self.verify_ssl,
+            allow_redirects=False, headers=headers,
+            json={"username": self.username, "password": self.password,
+                  "rememberMe": True, "token": ""}
+        ) as response:
+            if not 200 <= response.status < 300:
+                raise ControllerError(f"UniFi OS login returned HTTP {response.status}.")
+            token = response.cookies.get("TOKEN")
+            csrf = response.headers.get("X-Updated-CSRF-Token") or response.headers.get("X-CSRF-Token")
+            if not token or not csrf:
+                raise ControllerError("UniFi OS login did not return a session cookie and CSRF token.")
+            self.cookie = "TOKEN=" + token.coded_value
+            self.csrf = csrf
+        self.retry_after = 0
+        LOG.debug("Internal UniFi OS session established")
+
+    async def request(self, session, method, path, **kwargs):
+        async with session.request(
+            method, self.origin + "/proxy/access/api/v2" + path,
+            ssl=self.verify_ssl, allow_redirects=False,
+            headers={"Cookie": self.cookie, "X-CSRF-Token": self.csrf},
+            **kwargs
+        ) as response:
+            if response.status == 401:
+                self.cookie = self.csrf = None
+            if not 200 <= response.status < 300:
+                raise ControllerError(f"Internal Access API returned HTTP {response.status}.")
+            return await response.json()
+
+    @staticmethod
+    def hubs_from_topology(body):
+        if (not isinstance(body, dict) or body.get("code") != 200
+                or body.get("codeS") != "SUCCESS" or not isinstance(body.get("data"), list)):
+            raise ControllerError("Unexpected internal Access topology response.")
+        hubs = {}
+
+        def read_groups(location):
+            if not isinstance(location, dict):
+                return
+            for group in location.get("device_groups") or []:
+                if not isinstance(group, list):
+                    continue
+                for device in group:
+                    if not isinstance(device, dict):
+                        continue
+                    capabilities = device.get("capabilities")
+                    if not isinstance(capabilities, list) or "is_hub" not in capabilities:
+                        continue
+                    device_id = device.get("unique_id")
+                    alias = device.get("alias")
+                    if (not isinstance(device_id, str) or not device_id
+                            or len(device_id) > 128 or not isinstance(alias, str)
+                            or not (device.get("is_managed") is True or device.get("is_adopted") is True)):
+                        continue
+                    hubs[device_id] = device
+
+        for building in body["data"]:
+            if not isinstance(building, dict):
+                continue
+            read_groups(building)
+            for floor in building.get("floors") or []:
+                if not isinstance(floor, dict):
+                    continue
+                read_groups(floor)
+                for door in floor.get("doors") or []:
+                    read_groups(door)
+        return hubs
+
+    async def refresh(self):
+        # Serialize batches, not activation or other Developer API operations.
+        async with self.lock:
+            async with aiohttp.ClientSession(
+                timeout=aiohttp.ClientTimeout(total=5),
+                cookie_jar=aiohttp.DummyCookieJar(),
+            ) as session:
+                if not self.cookie or not self.csrf:
+                    await self.login(session)
+                try:
+                    body = await self.request(session, "GET", "/devices/topology4")
+                except ControllerError:
+                    if self.cookie is not None:
+                        raise
+                    await self.login(session)
+                    body = await self.request(session, "GET", "/devices/topology4")
+                hubs = self.hubs_from_topology(body)
+                if not hubs:
+                    raise ControllerError("Internal topology contains no managed hub records.")
+                online = [(key, device) for key, device in hubs.items()
+                          if device.get("is_online") is not False and not device.get("is_rebooting")]
+                online.sort(key=lambda item: item[0] != self.reader_id)
+                skipped = len(hubs) - len(online)
+                limit = asyncio.Semaphore(4)
+
+                async def write(device_id, device):
+                    async with limit:
+                        try:
+                            if not self.cookie or not self.csrf:
+                                raise ControllerError("Internal session expired.")
+                            result = await self.request(
+                                session, "PUT", "/device/" + quote(device_id, safe="") + "/configs",
+                                json={"alias": device["alias"]},
+                            )
+                            if (not isinstance(result, dict) or result.get("unique_id") != device_id
+                                    or result.get("alias") != device["alias"]):
+                                raise ControllerError("Hub did not echo its existing alias.")
+                            LOG.debug("Hub alias refresh accepted for device %s", device_id)
+                            return True
+                        except ControllerError as err:
+                            LOG.warning("Hub alias refresh not confirmed for device %s: %s", device_id, err)
+                        except (aiohttp.ClientError, TimeoutError, ValueError) as err:
+                            LOG.warning("Hub alias refresh not confirmed for device %s: %s", device_id, type(err).__name__)
+                        return False
+
+                results = await asyncio.gather(*(write(key, device) for key, device in online))
+                return sum(results), len(online), skipped
