@@ -37,6 +37,10 @@ Set **Log level** in the add-on configuration: `debug`, `info` (default), `warni
 
 Run automated tests from the repository root after installing the add-on requirements and ensuring the host has IANA timezone data. `python -m unittest discover -s tests -v`. The legacy Home Assistant component files are retained while the deployed pilot is being migrated.
 
-### Experimental credential refresh
+### Experimental hub refresh
 
-Enable **Experimental credential refresh** only to compare physical badge readiness with normal activation. The token also needs credential view and edit permissions. After confirmed activation, the add-on reads the card linked to the activated user, checks ownership, and reapplies its existing alias through the official Developer API. It does not modify policy assignments, restart hubs, delay the result screen, or guarantee synchronization. Disable the option to restore normal activation. Use the same spare badge and compare time to a successful physical scan with the option off and on. The log reports accepted alias writes, not hub synchronization.
+Enable **Experimental hub refresh** to compare physical badge readiness with normal activation. Configure a dedicated local UniFi OS account with Access device configuration permissions (not a cloud SSO/MFA login). The internal API uses HTTPS port 443 on the same controller hostname as the official API URL. Keep internal TLS verification enabled; use a trusted certificate and matching hostname. Disabling this independent check accepts an unverified controller and risks exposing the password to interception.
+
+After confirmed activation, the add-on uses a separate authenticated session to discover managed hub-capable hardware through the internal Access topology API. It reapplies each available hub's existing alias with up to four concurrent requests, prioritizing the kiosk reader. Offline or rebooting hubs are skipped. No name, access policy, credential assignment, lock rule or reboot change is intended. The UI does not wait for the experiment, and a failed write does not undo activation.
+
+This is an undocumented configuration-write experiment, not a proven force-sync command. Test during a suitable maintenance window because undocumented configuration writes may have side effects. Disable the option to restore normal activation. Compare physical scan readiness against a baseline with the option off. Logs report accepted alias writes, not confirmed hub synchronization. The official API remains the sole path for badge management.
