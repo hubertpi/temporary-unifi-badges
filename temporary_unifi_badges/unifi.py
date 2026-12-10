@@ -227,9 +227,33 @@ class HubRefresh:
 
     @staticmethod
     def hubs_from_topology(body):
-        if (not isinstance(body, dict) or body.get("code") != 200
-                or body.get("codeS") != "SUCCESS" or not isinstance(body.get("data"), list)):
-            raise ControllerError("Unexpected internal Access topology response.")
+        # Access has two result-envelope dialects: a string code or a
+        # numeric code accompanied by codeS. Judge success by the symbolic code.
+        if not isinstance(body, dict):
+            raise ControllerError(f"Unexpected Access topology: root type={type(body).__name__}.")
+        code = body.get("code")
+        symbolic = body.get("codeS") if "codeS" in body else code
+        valid = (isinstance(code, (int, float)) and not isinstance(code, bool)
+                 if "codeS" in body else isinstance(code, str))
+        if not valid or symbolic != "SUCCESS":
+            # Do not dump topology, messages, headers, or session material.
+            safe_code = symbolic if isinstance(symbolic, str) and (
+                symbolic == "SUCCESS" or
+                (symbolic.startswith("CODE_") and symbolic.isascii()
+                 and symbolic.replace("_", "").isalnum() and len(symbolic) <= 80)
+            ) else "<missing or unknown>"
+            numeric = code if type(code) in (int, float) else None
+            raise ControllerError(
+                f"Access topology result not successful: code={safe_code}, "
+                f"numeric_code={numeric}, code_type={type(code).__name__}, "
+                f"codeS_present={'codeS' in body}, data_type={type(body.get('data')).__name__}."
+            )
+        if not isinstance(body.get("data"), list):
+            raise ControllerError(
+                f"Unexpected Access topology payload: data_type={type(body.get('data')).__name__}."
+            )
+        LOG.info("Internal Access topology received: %d building record(s); envelope=%s",
+                 len(body["data"]), "native" if "codeS" in body else "string-code")
         hubs = {}
 
         def read_groups(location):
@@ -286,6 +310,10 @@ class HubRefresh:
                 online = [(key, device) for key, device in hubs.items()
                           if device.get("is_online") is not False and not device.get("is_rebooting")]
                 online.sort(key=lambda item: item[0] != self.reader_id)
+                LOG.info("Hub refresh discovery: %d managed, %d available, kiosk hub=%s",
+                         len(hubs), len(online),
+                         "available" if any(key == self.reader_id for key, _ in online)
+                         else "unavailable" if self.reader_id in hubs else "not found")
                 skipped = len(hubs) - len(online)
                 limit = asyncio.Semaphore(4)
 
