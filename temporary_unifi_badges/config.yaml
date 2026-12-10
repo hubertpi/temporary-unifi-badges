@@ -1,5 +1,5 @@
 name: Temporary UniFi Badges
-version: "1.0.14"
+version: "1.0.15"
 slug: temporary_unifi_badges
 description: Locally manage and verify reusable UniFi Access badges
 url: https://github.com/hubertpi/temporary-unifi-badges
@@ -35,6 +35,7 @@ options:
   inactivity_seconds: 120
   refresh_seconds: 60
   log_level: info
+  sync_experiment: false
   serve_kiosk: false
   manage_badges: false
   verified_reader: false
@@ -55,6 +56,7 @@ schema:
   inactivity_seconds: int(30,1800)
   refresh_seconds: int(15,600)
   log_level: list(debug|info|warning|error)
+  sync_experiment: bool
   serve_kiosk: bool
   manage_badges: bool
   verified_reader: bool
