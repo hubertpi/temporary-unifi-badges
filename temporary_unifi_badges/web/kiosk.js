@@ -19,8 +19,20 @@ class BadgeKiosk {
         body: body ? JSON.stringify(body) : undefined,
         signal: abort.signal,
       });
-      const data = await response.json();
-      if (!response.ok) throw Object.assign(new Error(data.message), {status:response.status});
+      const raw = await response.text();
+      let data;
+      if (raw.trim()) {
+        try { data = JSON.parse(raw); } catch { /* Proxy or server may return HTML. */ }
+      }
+      if (!response.ok) {
+        const message = typeof data?.message === "string" ? data.message :
+          "Kiosk request failed (HTTP " + response.status + "). Reload the kiosk and check the add-on log.";
+        throw Object.assign(new Error(message), {status:response.status});
+      }
+      if (!data || typeof data !== "object" || Array.isArray(data)) {
+        throw new Error("Kiosk returned " + (raw.trim() ? "an invalid" : "an empty") +
+          " response (HTTP " + response.status + "). Check badge status and the add-on log.");
+      }
       return data;
     } finally {
       clearTimeout(timer);
