@@ -33,6 +33,6 @@ Set the direct local HTTPS address as the Start URL. Launch at boot, lock orient
 
 ## Administration and tests
 
-Check the add-on log for synchronization problems and unresolved revocations. From a HA OS host shell with Docker access, run `docker exec addon_<repository-slug>_temporary_unifi_badges python /app/migration.py diagnostics` to view pending revocations and the last 100 history entries. Treat this output as administrative data. The command reads the add-on's local database.
+Set **Log level** in the add-on configuration: `debug`, `info` (default), `warning`, or `error`. Restart the add-on after changing it. Debug logs include HTTP status/timing and recent NFC reader/door matching; info records startup, authorization, activation, verification and revocation. Tokens, PINs, raw card credentials and HTTP payloads are not logged. Device IDs and temporary badge names are administrative data. Check the add-on log for synchronization problems and unresolved revocations. From a HA OS host shell with Docker access, run `docker exec addon_<repository-slug>_temporary_unifi_badges python /app/migration.py diagnostics` to view pending revocations and the last 100 history entries. Treat this output as administrative data. The command reads the add-on's local database.
 
 Run automated tests from the repository root after installing the add-on requirements and ensuring the host has IANA timezone data. `python -m unittest discover -s tests -v`. The legacy Home Assistant component files are retained while the deployed pilot is being migrated.
