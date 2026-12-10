@@ -134,21 +134,20 @@ class Kiosk:
             self.activation = tx
         self.state(tx, "success")
         if tx["action"] == "activate" and self.settings.get("sync_experiment", False):
-            task = asyncio.create_task(self.try_sync(tx["badge_id"], tx["name"]))
+            task = asyncio.create_task(self.try_sync(tx["name"]))
             self.sync_tasks.add(task)
             task.add_done_callback(self.sync_tasks.discard)
 
-    async def try_sync(self, user_id, name):
+    async def try_sync(self, name):
         try:
-            async with asyncio.timeout(12):
-                count = await self.manager.client.reapply_card_alias(user_id)
-            LOG.info("Credential refresh experiment for %s: %d alias write(s) accepted; hub synchronization unconfirmed",
-                     name, count)
-        except (ControllerError, TimeoutError) as err:
-            LOG.warning("Credential refresh experiment for %s did not complete (%s); activation unchanged",
-                        name, type(err).__name__)
+            async with asyncio.timeout(20):
+                accepted, attempted, skipped = await self.manager.client.hub_refresh.refresh()
+            LOG.info("Hub refresh experiment for %s: %d/%d alias writes accepted; %d offline/rebooting skipped; synchronization unconfirmed",
+                     name, accepted, attempted, skipped)
+        except ControllerError as err:
+            LOG.warning("Hub refresh experiment for %s: %s; activation unchanged", name, err)
         except Exception as err:
-            LOG.warning("Credential refresh experiment for %s failed (%s); activation unchanged",
+            LOG.warning("Hub refresh experiment for %s failed (%s); activation unchanged",
                         name, type(err).__name__)
 
     def deny(self, tx, message):
@@ -534,10 +533,11 @@ async def main():
     settings = configuration()
     level = settings.get("log_level", "info").upper()
     logging.getLogger().setLevel(getattr(logging, level, logging.INFO))
-    LOG.info("Temporary UniFi Badges 1.0.16 starting; log level=%s", level)
+    LOG.info("Temporary UniFi Badges 1.0.17 starting; log level=%s", level)
     LOG.info("Reader=%s door=%s; management=%s verified_reader=%s HTTPS kiosk=%s; timezone=%s",
              settings["reader_id"] or "<unset>", settings["door_id"] or "<unset>",
              settings["manage_badges"], settings["verified_reader"], settings["serve_kiosk"], settings["timezone"])
+    LOG.info("Experimental hub refresh enabled=%s", settings.get("sync_experiment", False))
     store = Store("/data/badges.sqlite3")
     legacy = Path("/config/legacy-leases.json")
     if settings["manage_badges"] and legacy.is_file():
