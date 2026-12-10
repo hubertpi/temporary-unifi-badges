@@ -32,6 +32,7 @@ ACTIONS = {"activate", "extend", "deactivate", "verify"}
 KINDS = {"visitor", "contractor"}
 ID = re.compile(r"[-A-Za-z0-9_]{1,128}")
 WAIT_SECONDS = 25
+SCAN_POLL_SECONDS = 0.4
 PAIRING_PIN = re.compile(r"[0-9]{4}")
 SUPERVISOR_IP = "172.30.32.2"
 LOCAL_NETWORKS = tuple(ipaddress.IPv4Network(net) for net in (
@@ -46,6 +47,7 @@ class Kiosk:
         self.current = None
         self.run_task = None
         self.activation = None
+        self.sync_tasks = set()
 
     @property
     def can_manage(self):
@@ -131,6 +133,23 @@ class Kiosk:
             tx["finished"] = time()
             self.activation = tx
         self.state(tx, "success")
+        if tx["action"] == "activate" and self.settings.get("sync_experiment", False):
+            task = asyncio.create_task(self.try_sync(tx["badge_id"], tx["name"]))
+            self.sync_tasks.add(task)
+            task.add_done_callback(self.sync_tasks.discard)
+
+    async def try_sync(self, user_id, name):
+        try:
+            async with asyncio.timeout(12):
+                count = await self.manager.client.reapply_card_alias(user_id)
+            LOG.info("Credential refresh experiment for %s: %d alias write(s) accepted; hub synchronization unconfirmed",
+                     name, count)
+        except (ControllerError, TimeoutError) as err:
+            LOG.warning("Credential refresh experiment for %s did not complete (%s); activation unchanged",
+                        name, type(err).__name__)
+        except Exception as err:
+            LOG.warning("Credential refresh experiment for %s failed (%s); activation unchanged",
+                        name, type(err).__name__)
 
     def deny(self, tx, message):
         self.record(tx, "denied", message)
@@ -146,6 +165,7 @@ class Kiosk:
             while tx.get("test_bypass") or time() - tx["started"] < WAIT_SECONDS:
                 if tx.get("test_bypass"):
                     LOG.info("Authorized Ingress test bypass for %s %s", action, tx["name"])
+                    tx["employee_validated"] = True
                     tx["name"] = await m.modify(
                         action, tx["kind"], tx["badge_id"], tx["last_day"],
                         ("ha:" + tx["owner"][1], "Home Assistant test bypass"),
@@ -180,10 +200,11 @@ class Kiosk:
                              "granted" if scan.granted else "denied",
                              ("; selected badge matches" if scan.user_id == tx["badge_id"]
                               else "; selected badge does not match") if verify else "")
+                    tx["scan_received"] = True
+                    self.state(tx, "processing")
                     if verify:
                         if not scan.granted or scan.user_id != tx["badge_id"]:
                             raise ControllerError("Badge could not be verified.")
-                        self.state(tx, "processing")
                         await m.verify(tx["kind"], tx["badge_id"])
                         self.record(tx, "verified")
                     else:
@@ -199,24 +220,24 @@ class Kiosk:
                         if tx.get("test_bypass"):
                             break
                         if time() - tx["started"] >= WAIT_SECONDS:
-                            continue
+                            raise ControllerError("Authorization timed out. Try again.")
                         if badge_name(employee) or employee.get("status") != "ACTIVE":
                             self.deny(tx, "This badge cannot authorize badge changes.")
                             return
                         LOG.info("Employee NFC authorization accepted for %s %s", action, tx["name"])
                         employee_name = " ".join(employee.get(key) or "" for key in ("first_name", "last_name")).strip()
-                        self.state(tx, "processing")
                         if action == "reader_check":
                             with m.store.db:
                                 m.store.record(action, tx["badge_id"], tx["name"],
                                                (scan.user_id, employee_name), None, None, "verified")
                             tx["name"] = "Employee badge recognized"
                         else:
+                            tx["employee_validated"] = True
                             tx["name"] = await m.modify(action, tx["kind"], tx["badge_id"],
                                                         tx["last_day"], (scan.user_id, employee_name))
                     self.succeed(tx)
                     return
-                await asyncio.sleep(1)
+                await asyncio.sleep(SCAN_POLL_SECONDS if not reader_error else 1)
             self.record(tx, "timeout", message)
             self.state(tx, "failed", message)
         except asyncio.CancelledError:
@@ -225,7 +246,7 @@ class Kiosk:
                 self.state(tx, "failed", "Scan cancelled.")
             raise
         except ControllerError as err:
-            if verify or tx["state"] == "waiting":
+            if verify or tx["state"] == "waiting" or not tx.get("employee_validated"):
                 self.record(tx, "failed", str(err))
             self.state(tx, "failed", str(err))
         except Exception:
@@ -234,7 +255,7 @@ class Kiosk:
 
 
 def public_transaction(tx):
-    return {key: tx.get(key) for key in ("token", "state", "message", "name", "prompt_delay_ms")}
+    return {key: tx.get(key) for key in ("token", "state", "message", "name", "prompt_delay_ms", "scan_received")}
 
 
 def pairing_cookie(pin, secret_path=Path("/data/kiosk-pairing-secret")):
@@ -263,6 +284,10 @@ def kiosk_app(kiosk, *, ingress=False, pairing_secret_path=Path("/data/kiosk-pai
     cookie = None if ingress else pairing_cookie(pin, pairing_secret_path)
     pairing_failure_until = 0.0
     pairing_failures = 0
+    ingress_secret = secrets.token_bytes(32) if ingress else None
+
+    def csrf_for(principal):
+        return hmac.new(ingress_secret, principal.encode(), hashlib.sha256).hexdigest()
 
     @web.middleware
     async def diagnostics(request, handler):
@@ -303,7 +328,10 @@ def kiosk_app(kiosk, *, ingress=False, pairing_secret_path=Path("/data/kiosk-pai
                 LOG.warning("Ingress rejected: supervisor source or authenticated user missing")
                 return web.Response(status=403)
             request["owner"] = ("ingress", principal)
-            same_origin = request.headers.get("Sec-Fetch-Site") == "same-origin"
+            # A per-user, per-process token from the authenticated settings response
+            # works even when the browser or Ingress omits Fetch Metadata headers.
+            supplied = request.headers.get("X-Kiosk-CSRF", "")
+            same_origin = hmac.compare_digest(supplied.encode(), csrf_for(principal).encode())
         else:
             try:
                 peer = ipaddress.IPv4Address(request.remote)
@@ -315,8 +343,9 @@ def kiosk_app(kiosk, *, ingress=False, pairing_secret_path=Path("/data/kiosk-pai
             same_origin = request.headers.get("Origin") == f"https://{request.host}"
         if request.method == "POST" and (not same_origin
                                         or request.content_type != "application/json"):
-            LOG.warning("Kiosk POST rejected: same_origin=%s json_content=%s",
-                        same_origin, request.content_type == "application/json")
+            LOG.warning("Kiosk POST rejected: %s=%s json_content=%s",
+                        "csrf_valid" if ingress else "same_origin", same_origin,
+                        request.content_type == "application/json")
             return web.Response(status=403)
         if not ingress and request.path.startswith("/api/") and request.path != "/api/pair":
             if not hmac.compare_digest(request.cookies.get("kiosk", "").encode(), cookie.encode()):
@@ -377,6 +406,7 @@ def kiosk_app(kiosk, *, ingress=False, pairing_secret_path=Path("/data/kiosk-pai
         pilot_badge = settings.get("ingress_test_badge", "") if ingress else ""
         return web.json_response({
             "inactivity": settings["inactivity_seconds"],
+            "csrf": csrf_for(request["owner"][1]) if ingress else None,
             "can_manage": kiosk.can_manage,
             "pilot_badge": pilot_badge,
             "reader_check": ingress and kiosk.can_check_reader,
@@ -504,7 +534,7 @@ async def main():
     settings = configuration()
     level = settings.get("log_level", "info").upper()
     logging.getLogger().setLevel(getattr(logging, level, logging.INFO))
-    LOG.info("Temporary UniFi Badges 1.0.14 starting; log level=%s", level)
+    LOG.info("Temporary UniFi Badges 1.0.15 starting; log level=%s", level)
     LOG.info("Reader=%s door=%s; management=%s verified_reader=%s HTTPS kiosk=%s; timezone=%s",
              settings["reader_id"] or "<unset>", settings["door_id"] or "<unset>",
              settings["manage_badges"], settings["verified_reader"], settings["serve_kiosk"], settings["timezone"])
@@ -549,6 +579,10 @@ async def main():
                 kiosk.run_task.cancel()
                 with suppress(asyncio.CancelledError):
                     await kiosk.run_task
+            for task in list(kiosk.sync_tasks):
+                task.cancel()
+            if kiosk.sync_tasks:
+                await asyncio.gather(*list(kiosk.sync_tasks), return_exceptions=True)
             if runner:
                 await runner.cleanup()
             await ingress_runner.cleanup()
