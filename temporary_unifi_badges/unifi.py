@@ -288,6 +288,51 @@ class HubRefresh:
                     read_groups(door)
         return hubs
 
+    @staticmethod
+    def alias_write_result(body, device_id, alias):
+        """Interpret a bare device echo or an explicit Access success envelope.
+
+        A successful result does not imply a configuration change or hub sync.
+        Log only protocol metadata, never the response document.
+        """
+        if not isinstance(body, dict):
+            raise ControllerError(f"Unexpected hub write response: root_type={type(body).__name__}.")
+        envelope = "code" in body or "codeS" in body
+        record = body
+        if envelope:
+            code = body.get("code")
+            symbolic = body.get("codeS") if "codeS" in body else code
+            valid = (type(code) in (int, float) if "codeS" in body
+                     else isinstance(code, str))
+            if not valid or symbolic != "SUCCESS":
+                safe_code = symbolic if isinstance(symbolic, str) and (
+                    symbolic.startswith("CODE_") and symbolic.isascii()
+                    and symbolic.replace("_", "").isalnum() and len(symbolic) <= 80
+                ) else "<missing or unknown>"
+                raise ControllerError(
+                    f"Hub write result not successful: code={safe_code}, "
+                    f"numeric_code={code if type(code) in (int, float) else None}, "
+                    f"code_type={type(code).__name__}, codeS_present={'codeS' in body}."
+                )
+            record = body.get("data")
+
+        if isinstance(record, dict):
+            returned_id = record.get("unique_id", record.get("id"))
+            if returned_id is not None and returned_id != device_id:
+                raise ControllerError("Hub write returned a different device ID.")
+            if "alias" in record and record["alias"] != alias:
+                raise ControllerError("Hub write returned a different alias.")
+            if returned_id == device_id and "alias" in record:
+                return "device echo"
+        if envelope:
+            return f"success envelope; data_type={type(record).__name__}; no complete echo"
+        raise ControllerError(
+            "Unrecognized hub write response: "
+            f"unique_id_present={'unique_id' in body}, id_present={'id' in body}, "
+            f"alias_present={'alias' in body}, data_type={type(body.get('data')).__name__}, "
+            f"field_count={len(body)}."
+        )
+
     async def refresh(self):
         # Serialize batches, not activation or other Developer API operations.
         async with self.lock:
@@ -326,10 +371,8 @@ class HubRefresh:
                                 session, "PUT", "/device/" + quote(device_id, safe="") + "/configs",
                                 json={"alias": device["alias"]},
                             )
-                            if (not isinstance(result, dict) or result.get("unique_id") != device_id
-                                    or result.get("alias") != device["alias"]):
-                                raise ControllerError("Hub did not echo its existing alias.")
-                            LOG.debug("Hub alias refresh accepted for device %s", device_id)
+                            outcome = self.alias_write_result(result, device_id, device["alias"])
+                            LOG.info("Hub alias refresh accepted for device %s (%s)", device_id, outcome)
                             return True
                         except ControllerError as err:
                             LOG.warning("Hub alias refresh not confirmed for device %s: %s", device_id, err)
