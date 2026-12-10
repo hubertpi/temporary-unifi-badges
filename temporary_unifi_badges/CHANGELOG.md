@@ -1,3 +1,9 @@
+## 1.0.14
+
+- Add configurable debug, info, warning and error logging with timestamps, transaction results, API status/timing and NFC reader/door diagnostics.
+- Report meaningful HTTP and empty-response errors in the kiosk instead of JSON parsing exceptions.
+- Preserve the existing authorization and badge management workflow.
+
 ## 1.0.13
 
 - Use a four-digit tablet pairing PIN and numeric keyboard. Existing installations must configure a new PIN and pair the tablet again.
