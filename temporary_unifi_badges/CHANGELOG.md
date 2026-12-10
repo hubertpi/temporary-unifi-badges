@@ -1,3 +1,9 @@
+## 1.0.18
+
+- Accept both known UniFi Access topology result-envelope dialects instead of requiring a numeric code of 200.
+- Log safe topology response diagnostics and discovered hub counts, including whether the kiosk hub is available. No credentials or response payloads are logged.
+- Leave alias-only refresh and the normal badge activation workflow unchanged.
+
 ## 1.0.17
 
 - Replace the ineffective credential alias experiment with opt-in hub alias refresh through the internal UniFi OS API, using a separate local account session.
