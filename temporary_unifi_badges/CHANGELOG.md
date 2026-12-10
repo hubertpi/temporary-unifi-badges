@@ -1,3 +1,9 @@
+## 1.0.19
+
+- Recognize both direct device echoes and explicit successful Access result envelopes for experimental hub alias writes.
+- Distinguish acknowledged requests from device echoes, rejected result codes and unrecognized responses without logging sensitive payloads.
+- Leave the actual experiment and normal badge management unchanged.
+
 ## 1.0.18
 
 - Accept both known UniFi Access topology result-envelope dialects instead of requiring a numeric code of 200.
