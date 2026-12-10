@@ -1,3 +1,9 @@
+## 1.0.17
+
+- Replace the ineffective credential alias experiment with opt-in hub alias refresh through the internal UniFi OS API, using a separate local account session.
+- Discover managed hubs from topology, prioritize the kiosk reader and dispatch up to four alias-only writes concurrently after confirmed activation. No intentional access, name, lock-rule or restart changes.
+- Report accepted writes and skipped devices; these are not proof of synchronization. Preserve the normal official API flow and existing UI.
+
 ## 1.0.16
 
 - Replace the solid scan indicator bar with a wider, soft pulsing edge glow that fades into the screen. Preserve visitor blue and contractor gold.
