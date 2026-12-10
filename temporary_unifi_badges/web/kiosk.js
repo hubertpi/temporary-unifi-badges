@@ -15,7 +15,8 @@ class BadgeKiosk {
     try {
       const response = await fetch("./api/" + path, {
         method: body ? "POST" : "GET",
-        headers: body ? {"Content-Type":"application/json"} : undefined,
+        headers: body ? {"Content-Type":"application/json",
+          ...(this.settings?.csrf ? {"X-Kiosk-CSRF":this.settings.csrf} : {})} : undefined,
         body: body ? JSON.stringify(body) : undefined,
         signal: abort.signal,
       });
@@ -281,6 +282,7 @@ class BadgeKiosk {
         prompt.replaceChildren();
         this.text(prompt, "span", badge.name).className = "scan-badge-name";
       }
+      if (tx.state === "waiting") main.classList.add("awaiting-scan");
       const actions = this.text(main, "footer", "");
       const cancel = this.button(actions, "Cancel", async () => {
         cancel.disabled = true;
@@ -311,7 +313,8 @@ class BadgeKiosk {
       }
       while (this.activeScan === marker && ["waiting","processing"].includes(tx.state)) {
         if (tx.state === "processing") {
-          prompt.textContent = "Checking UniFi…";
+          main.classList.remove("awaiting-scan");
+          prompt.textContent = tx.scan_received ? "Badge detected · validating…" : "Checking UniFi…";
           cancel.disabled = true;
           if (bypass) bypass.disabled = true;
         }
