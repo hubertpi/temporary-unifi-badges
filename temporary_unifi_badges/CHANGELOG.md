@@ -1,3 +1,7 @@
+## 1.0.16
+
+- Replace the solid scan indicator bar with a wider, soft pulsing edge glow that fades into the screen. Preserve visitor blue and contractor gold.
+
 ## 1.0.15
 
 - Fix Ingress POST validation using a per-user CSRF token instead of mandatory browser Fetch Metadata headers; keep direct HTTPS security unchanged.
