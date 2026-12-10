@@ -1,6 +1,8 @@
 """UniFi Access Developer API client."""
 
 import asyncio
+import logging
+from time import monotonic
 from dataclasses import dataclass
 from urllib.parse import quote
 
@@ -8,6 +10,8 @@ import aiohttp
 
 
 from badges import ControllerError
+
+LOG = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -56,18 +60,30 @@ class UniFi:
         self.verify_ssl = settings["verify_ssl"]
 
     async def request(self, method, path, **kwargs):
+        started = monotonic()
+        # Do not log headers, bodies, user IDs or credential material.
+        endpoint = "/users/:id" if path.startswith("/users/") else path
         try:
             async with self.session.request(
                 method, self.base + path, headers=self.headers,
                 ssl=self.verify_ssl, allow_redirects=False, **kwargs
             ) as response:
+                LOG.debug("UniFi %s %s -> HTTP %d (%.0f ms)", method, endpoint,
+                          response.status, (monotonic() - started) * 1000)
                 if response.status != 200:
                     raise ControllerError(f"UniFi returned HTTP {response.status}.")
                 body = await response.json()
+                if body is None:
+                    raise ControllerError("UniFi returned an empty JSON response.")
                 if not isinstance(body, dict) or body.get("code") != "SUCCESS":
                     raise ControllerError("UniFi rejected the request.")
                 return body
+        except ControllerError as err:
+            LOG.warning("UniFi %s %s failed: %s", method, endpoint, err)
+            raise
         except (aiohttp.ClientError, TimeoutError, ValueError) as err:
+            LOG.warning("UniFi %s %s failed after %.0f ms: %s", method, endpoint,
+                        (monotonic() - started) * 1000, type(err).__name__)
             raise ControllerError("Could not confirm the operation with UniFi.") from err
 
     async def user(self, user_id):
@@ -120,6 +136,23 @@ class UniFi:
             if not isinstance(hits, list):
                 raise ControllerError("UniFi returned invalid reader logs.")
             scans.extend(scan for hit in hits if (scan := parse_scan(hit, reader_id, door_id)))
+            if LOG.isEnabledFor(logging.DEBUG):
+                # Report only device and door targets, never actor or card identifiers.
+                for hit in hits:
+                    try:
+                        source = hit["_source"]
+                        event = source["event"]
+                        if (event["type"] != "access.door.unlock"
+                                or source["authentication"]["credential_provider"] != "NFC"
+                                or event["published"] / 1000 <= since):
+                            continue
+                        targets = [(target.get("type"), target.get("id")) for target in source["target"]
+                                   if target.get("type") in {"door", "UAH", "UAR", "UAH_ULTRA", "device"}
+                                   or target.get("id") == reader_id]
+                        LOG.debug("Recent NFC event: result=%s targets=%s; matches kiosk scan=%s",
+                                  event.get("result"), targets, parse_scan(hit, reader_id, door_id) is not None)
+                    except (KeyError, TypeError, AttributeError, ValueError):
+                        LOG.debug("Skipped malformed event during reader diagnostics")
             if not hits or len(hits) < 100 and ("total" not in body or body["total"] <= page * len(hits)):
                 return sorted(scans, key=lambda scan: scan.timestamp)
         raise ControllerError("The reader log window contains too many events.")
