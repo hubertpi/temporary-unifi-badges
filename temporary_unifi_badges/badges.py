@@ -107,6 +107,8 @@ class Manager:
                 self.store.db.executemany("INSERT INTO directory VALUES (?, ?, ?, ?, ?, ?)", rows)
         if not self.synced_once or self.refresh_failed:
             LOG.info("UniFi badge directory synchronized: %s badges", len(rows))
+        else:
+            LOG.debug("UniFi badge directory refreshed: %s badges", len(rows))
         self.synced_once = True
         self.refresh_failed = False
 
@@ -180,9 +182,11 @@ class Manager:
             deadline = None
             name = next((badge["name"] for badge in self.list_badges(kind)
                          if badge["id"] == user_id), user_id)
+            LOG.info("Badge %s requested for %s; last valid day=%s", action, name, last_day)
             try:
                 user, name = await self.validated_badge(kind, user_id)
                 status = user.get("status")
+                LOG.debug("Controller status before %s for %s: %s", action, name, status)
                 if action == "deactivate":
                     with self.store.db:
                         self.store.put_lease(user_id, name, now(), True)
@@ -209,9 +213,11 @@ class Manager:
                         self.store.put_lease(user_id, name, deadline, False)
                     self.update_cache(user_id, "DEACTIVATED" if action == "deactivate" else "ACTIVE")
                     self.store.record(action, user_id, name, employee, previous, deadline, "confirmed")
+                LOG.info("Badge %s confirmed for %s; lease saved", action, name)
                 return name
             except (ControllerError, ValueError, OverflowError, sqlite3.Error) as err:
                 message = str(err) if isinstance(err, ControllerError) else "Badge operation could not be saved."
+                LOG.warning("Badge %s failed for %s: %s (%s)", action, name, message, type(err).__name__)
                 with self.store.db:
                     self.store.record(action, user_id, name, employee, previous, deadline, "failed", message)
                 raise ControllerError(message) from err
@@ -245,6 +251,7 @@ class Manager:
                     self.store.db.execute("DELETE FROM leases WHERE id = ?", (user_id,))
                     self.update_cache(user_id, "DEACTIVATED")
                     self.store.record(action, user_id, name, (None, None), deadline, None, "confirmed")
+                LOG.info("Badge %s confirmed for %s", action, name)
 
     async def verify(self, kind, user_id):
         async with self.lock:
