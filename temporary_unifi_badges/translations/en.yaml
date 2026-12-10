@@ -25,6 +25,9 @@ configuration:
     name: HTTPS private key filename
   inactivity_seconds:
     name: Tablet inactivity timeout in seconds
+  log_level:
+    name: Log level
+    description: Debug includes API timing and reader matching diagnostics. Info is normal operation; warning and error reduce output.
   refresh_seconds:
     name: Badge directory refresh interval in seconds
   serve_kiosk:
