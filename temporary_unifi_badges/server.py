@@ -15,7 +15,7 @@ import secrets
 import signal
 import sqlite3
 import ssl
-from time import time
+from time import monotonic, time
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
@@ -105,12 +105,23 @@ class Kiosk:
             "state": "waiting", "started": started, "prompt_delay_ms": ceil((ceil(started) - started) * 1000),
             "changed": asyncio.Event(),
         }
+        LOG.info("Kiosk %s started for %s via %s; last day=%s; reader=%s door=%s",
+                 action, badge["name"], owner[0] if owner else "unknown", last_day,
+                 self.settings["reader_id"], self.settings["door_id"])
         self.current = transaction
         self.run_task = asyncio.create_task(self.run(transaction))
         return transaction
 
     @staticmethod
     def state(transaction, state, message=None):
+        if state in {"success", "denied", "failed"}:
+            LOG.log(logging.INFO if state == "success" else logging.WARNING,
+                    "Kiosk %s %s for %s (%.2fs)%s", transaction["action"], state,
+                    transaction["name"], time() - transaction["started"],
+                    ": " + message if message else "")
+        else:
+            LOG.debug("Kiosk %s for %s: %s -> %s", transaction["action"],
+                      transaction["name"], transaction["state"], state)
         transaction.update(state=state, message=message)
         transaction["changed"].set()
         transaction["changed"] = asyncio.Event()
@@ -130,9 +141,11 @@ class Kiosk:
         action = tx["action"]
         verify = action == "verify"
         message = "No scan received. Try again."
+        reader_error = False
         try:
             while tx.get("test_bypass") or time() - tx["started"] < WAIT_SECONDS:
                 if tx.get("test_bypass"):
+                    LOG.info("Authorized Ingress test bypass for %s %s", action, tx["name"])
                     tx["name"] = await m.modify(
                         action, tx["kind"], tx["badge_id"], tx["last_day"],
                         ("ha:" + tx["owner"][1], "Home Assistant test bypass"),
@@ -142,8 +155,16 @@ class Kiosk:
                 try:
                     scans = await m.client.scans(
                         tx["started"], self.settings["reader_id"], self.settings["door_id"])
+                    if reader_error:
+                        LOG.info("Reader event polling recovered")
+                        reader_error = False
                     message = "No scan received. Try again."
-                except (ControllerError, KeyError, TypeError):
+                    LOG.debug("Reader poll for %s: %d matching NFC event(s)", tx["name"], len(scans))
+                except (ControllerError, KeyError, TypeError) as err:
+                    detail = str(err) if isinstance(err, ControllerError) else type(err).__name__
+                    LOG.log(logging.DEBUG if reader_error else logging.WARNING,
+                            "Reader event polling failed for %s: %s", tx["name"], detail)
+                    reader_error = True
                     message = "Reader events unavailable. Try again."
                     scans = ()
                 if tx.get("test_bypass"):
@@ -155,6 +176,10 @@ class Kiosk:
                         continue
                     if not m.store.claim_scan(scan.id):
                         continue
+                    LOG.info("Fresh NFC scan for %s %s: %s%s", action, tx["name"],
+                             "granted" if scan.granted else "denied",
+                             ("; selected badge matches" if scan.user_id == tx["badge_id"]
+                              else "; selected badge does not match") if verify else "")
                     if verify:
                         if not scan.granted or scan.user_id != tx["badge_id"]:
                             raise ControllerError("Badge could not be verified.")
@@ -178,6 +203,7 @@ class Kiosk:
                         if badge_name(employee) or employee.get("status") != "ACTIVE":
                             self.deny(tx, "This badge cannot authorize badge changes.")
                             return
+                        LOG.info("Employee NFC authorization accepted for %s %s", action, tx["name"])
                         employee_name = " ".join(employee.get(key) or "" for key in ("first_name", "last_name")).strip()
                         self.state(tx, "processing")
                         if action == "reader_check":
@@ -202,8 +228,8 @@ class Kiosk:
             if verify or tx["state"] == "waiting":
                 self.record(tx, "failed", str(err))
             self.state(tx, "failed", str(err))
-        except (sqlite3.Error, TypeError, KeyError, ValueError):
-            LOG.exception("Kiosk operation failed")
+        except Exception:
+            LOG.exception("Unexpected kiosk operation failure (%s for %s)", action, tx["name"])
             self.state(tx, "failed", "Operation could not be confirmed.")
 
 
@@ -239,10 +265,42 @@ def kiosk_app(kiosk, *, ingress=False, pairing_secret_path=Path("/data/kiosk-pai
     pairing_failures = 0
 
     @web.middleware
+    async def diagnostics(request, handler):
+        started = monotonic()
+        # Route templates omit transaction tokens. Never log raw URLs.
+        resource = request.match_info.route.resource
+        route = resource.canonical if resource else "<unmatched>"
+        api = request.path.startswith("/api/")
+        try:
+            response = await handler(request)
+        except web.HTTPException as err:
+            if not api:
+                raise
+            response = web.json_response({"message": f"Kiosk request failed (HTTP {err.status})."},
+                                         status=err.status)
+        except Exception:
+            LOG.exception("Unexpected kiosk HTTP error: %s %s", request.method, route)
+            if not api:
+                raise
+            response = web.json_response({"message": "Kiosk server error. Check the add-on log."}, status=500)
+        if api:
+            LOG.log(logging.WARNING if response.status >= 400 else logging.DEBUG,
+                    "Kiosk %s %s %s -> HTTP %d (%.0f ms)",
+                    "Ingress" if ingress else "HTTPS", request.method, route,
+                    response.status, (monotonic() - started) * 1000)
+            if response.status >= 400 and response.content_type != "application/json":
+                response = web.json_response(
+                    {"message": f"Kiosk request rejected (HTTP {response.status}). Reload the kiosk and try again."},
+                    status=response.status)
+                response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @web.middleware
     async def protect(request, handler):
         if ingress:
             principal = request.headers.get("X-Remote-User-Id")
             if request.remote != SUPERVISOR_IP or not principal:
+                LOG.warning("Ingress rejected: supervisor source or authenticated user missing")
                 return web.Response(status=403)
             request["owner"] = ("ingress", principal)
             same_origin = request.headers.get("Sec-Fetch-Site") == "same-origin"
@@ -257,6 +315,8 @@ def kiosk_app(kiosk, *, ingress=False, pairing_secret_path=Path("/data/kiosk-pai
             same_origin = request.headers.get("Origin") == f"https://{request.host}"
         if request.method == "POST" and (not same_origin
                                         or request.content_type != "application/json"):
+            LOG.warning("Kiosk POST rejected: same_origin=%s json_content=%s",
+                        same_origin, request.content_type == "application/json")
             return web.Response(status=403)
         if not ingress and request.path.startswith("/api/") and request.path != "/api/pair":
             if not hmac.compare_digest(request.cookies.get("kiosk", "").encode(), cookie.encode()):
@@ -264,8 +324,10 @@ def kiosk_app(kiosk, *, ingress=False, pairing_secret_path=Path("/data/kiosk-pai
         try:
             response = await handler(request)
         except ControllerError as err:
+            LOG.warning("Kiosk request refused: %s", err)
             response = web.json_response({"message": str(err)}, status=409)
-        except (ValueError, TypeError, KeyError):
+        except (ValueError, TypeError, KeyError) as err:
+            LOG.warning("Invalid kiosk request (%s)", type(err).__name__)
             response = web.json_response({"message": "Invalid kiosk request."}, status=400)
         ancestors = "'self'" if ingress else "'none'"
         response.headers.update({
@@ -378,7 +440,7 @@ def kiosk_app(kiosk, *, ingress=False, pairing_secret_path=Path("/data/kiosk-pai
         kiosk.state(tx, "processing")
         return web.json_response(public_transaction(tx))
 
-    app = web.Application(middlewares=[protect], client_max_size=4096)
+    app = web.Application(middlewares=[diagnostics, protect], client_max_size=4096)
     app.add_routes(routes)
     return app
 
@@ -440,6 +502,12 @@ async def background(manager, manage):
 
 async def main():
     settings = configuration()
+    level = settings.get("log_level", "info").upper()
+    logging.getLogger().setLevel(getattr(logging, level, logging.INFO))
+    LOG.info("Temporary UniFi Badges 1.0.14 starting; log level=%s", level)
+    LOG.info("Reader=%s door=%s; management=%s verified_reader=%s HTTPS kiosk=%s; timezone=%s",
+             settings["reader_id"] or "<unset>", settings["door_id"] or "<unset>",
+             settings["manage_badges"], settings["verified_reader"], settings["serve_kiosk"], settings["timezone"])
     store = Store("/data/badges.sqlite3")
     legacy = Path("/config/legacy-leases.json")
     if settings["manage_badges"] and legacy.is_file():
@@ -451,6 +519,7 @@ async def main():
         ingress_runner = web.AppRunner(kiosk_app(kiosk, ingress=True), access_log=None)
         await ingress_runner.setup()
         await web.TCPSite(ingress_runner, "0.0.0.0", 8099).start()
+        LOG.info("Home Assistant Ingress listening on port 8099")
         runner = None
         if settings["serve_kiosk"]:
             try:
@@ -467,6 +536,7 @@ async def main():
                 runner = web.AppRunner(kiosk_app(kiosk), access_log=None)
                 await runner.setup()
                 await web.TCPSite(runner, "0.0.0.0", 8443, ssl_context=ssl_context).start()
+                LOG.info("Direct HTTPS kiosk listening on port 8443")
             except (OSError, ValueError, RuntimeError):
                 LOG.exception("HTTPS kiosk unavailable. Badge background tasks will continue.")
                 if runner:
@@ -497,5 +567,5 @@ async def serve():
 
 
 if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s [%(name)s] %(message)s")
     asyncio.run(serve())
