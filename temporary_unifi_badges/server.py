@@ -533,7 +533,7 @@ async def main():
     settings = configuration()
     level = settings.get("log_level", "info").upper()
     logging.getLogger().setLevel(getattr(logging, level, logging.INFO))
-    LOG.info("Temporary UniFi Badges 1.0.18 starting; log level=%s", level)
+    LOG.info("Temporary UniFi Badges 1.0.19 starting; log level=%s", level)
     LOG.info("Reader=%s door=%s; management=%s verified_reader=%s HTTPS kiosk=%s; timezone=%s",
              settings["reader_id"] or "<unset>", settings["door_id"] or "<unset>",
              settings["manage_badges"], settings["verified_reader"], settings["serve_kiosk"], settings["timezone"])
