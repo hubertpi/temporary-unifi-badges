@@ -54,6 +54,16 @@ main.contractor-flow { border-color:#6b5736; }
 .result footer button { min-width:8rem; }
 .mark { color:#5bdf9c; font-size:clamp(3rem,13vh,8rem); line-height:1; margin:0; }
 .mark.failed { color:#ff777c; }
+/* Only while the reader is awaiting a physical tap. */
+.awaiting-scan::after {
+  content:""; position:fixed; z-index:5; pointer-events:none;
+  right:0; top:0; bottom:0; width:clamp(5px,1.2vw,14px);
+  background:#7bcaff; box-shadow:0 0 24px 7px #329dff;
+  animation:reader-pulse 1.35s ease-in-out infinite;
+}
+.contractor-flow.awaiting-scan::after { background:#ffda73; box-shadow:0 0 24px 7px #ffc435; }
+@keyframes reader-pulse { 0%,100% { opacity:.3; } 50% { opacity:1; } }
+@media (prefers-reduced-motion: reduce) { .awaiting-scan::after { animation:none; opacity:.85; } }
 @media (max-height: 600px) and (orientation:landscape) {
   #kiosk { padding:12px 0; }
   main:not(.home-screen) { margin-left:6%; width:min(74%,40rem); padding:12px 16px; }
