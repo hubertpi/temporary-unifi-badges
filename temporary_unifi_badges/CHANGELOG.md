@@ -1,3 +1,10 @@
+## 1.0.15
+
+- Fix Ingress POST validation using a per-user CSRF token instead of mandatory browser Fetch Metadata headers; keep direct HTTPS security unchanged.
+- Pulse the right screen edge while waiting for a physical NFC scan; acknowledge a matched event before additional validation.
+- Poll reader events more frequently during a scan, with slower retries on failures.
+- Add an opt-in, non-blocking credential alias refresh experiment after confirmed activation. No access policies or card assignments are changed; hub synchronization is unconfirmed.
+
 ## 1.0.14
 
 - Add configurable debug, info, warning and error logging with timestamps, transaction results, API status/timing and NFC reader/door diagnostics.
