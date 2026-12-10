@@ -26,8 +26,17 @@ configuration:
   inactivity_seconds:
     name: Tablet inactivity timeout in seconds
   sync_experiment:
-    name: Experimental credential refresh
-    description: Reapply the activated badge’s existing NFC card alias after confirmation. Requires credential view and edit API permissions. Does not guarantee hub synchronization.
+    name: Experimental hub refresh
+    description: Reapply each online managed hub's existing alias after activation using the internal UniFi OS API. Synchronization is not guaranteed.
+  sync_username:
+    name: Local UniFi sync username
+    description: Local UniFi OS account with Access device configuration permission.
+  sync_password:
+    name: Local UniFi sync password
+    description: Password for the local UniFi OS account. Used only by the optional experiment.
+  sync_verify_ssl:
+    name: Verify internal UniFi OS TLS certificate
+    description: Keep enabled for a trusted certificate. Disabling verification exposes login credentials to interception.
   log_level:
     name: Log level
     description: Debug includes API timing and reader matching diagnostics. Info is normal operation; warning and error reduce output.
